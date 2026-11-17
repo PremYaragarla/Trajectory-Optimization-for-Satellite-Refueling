@@ -14,6 +14,44 @@ actuators, and parallel rollouts for control and learning.
 [Documentation](https://johnzhang3.github.io/mjorbit/docs/) · [Examples](examples/README.md) ·
 [Paper reproduction](experiments/README.md)
 
+## This fork: trajectory optimization for satellite refueling
+
+This repository is a fork of [johnzhang3/mjorbit](https://github.com/johnzhang3/mjorbit)
+(Apache-2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE)) used for
+sampling-based trajectory optimization of a chaser spacecraft approaching and
+docking with a target, as a testbed for on-orbit refueling. Everything below
+this section is upstream mjorbit documentation and still applies.
+
+```bash
+git clone https://github.com/PremYaragarla/Trajectory-Optimization-for-Satellite-Refueling.git
+cd Trajectory-Optimization-for-Satellite-Refueling
+pixi install                      # all dependencies are pinned in pixi.toml / pixi.lock
+pixi run python examples/docking/docking_template.py
+```
+
+Open the printed URL (normally **http://localhost:8080**; from WSL,
+`explorer.exe http://localhost:8080`).
+
+The work lives in [`examples/docking/`](examples/docking/):
+
+| File | What it does |
+|---|---|
+| `docking_template.py` | Receding-horizon MPPI that flies the Soyuz port to a hold point off the ISS port. Rollouts use a coarse-timestep copy of the model (`PLANNER_TIMESTEP`); any sample whose convex collision hulls overlap the ISS within the horizon gets `COLLISION_COST`. The viewer draws the plan, the best sampled rollouts, and a live clearance readout. Settings are constants at the top of the file. |
+| `docking_template_holdpoint.py` | Hold-point controller built on mjorbit's spline-knot `MppiPlanner`. |
+| `main_mppi_cone.py` | Full port-to-port docking with `MppiPlanner` and an approach-cone cost (headless or `--viewer`). |
+| `iss_explicit.xml` | ISS + Soyuz scene: masses, ports, actuators, sensors. The Soyuz initial pose is the `pos`/`quat` of the `soyuz` body. |
+
+Known limitations: collision checks use the convex hull of each mesh piece,
+and the meshes are split by material, not by shape, so the large ISS hulls
+include a lot of empty space and report overlaps where the visible meshes do
+not touch. From a start on the far side of the ISS the controller stalls
+behind the station, since nothing in the cost routes it around.
+
+**Branches:** `main` holds shared, working code; each collaborator works on
+their own branch (e.g. `prem`) and merges into `main` via pull request. The
+original simulator is tracked as the `upstream` remote
+(`git fetch upstream && git merge upstream/main` to pull simulator updates).
+
 ## Get started
 
 Install [Pixi](https://pixi.sh/latest/installation/), then run:

@@ -48,3 +48,10 @@ experiments/mppi_fidelity/out/
 
 # PPO training logs/checkpoints
 examples/ppo/logs/
+
+# Windows "downloaded from internet" alternate-data-stream files (WSL copies)
+*:Zone.Identifier
+*Zone.Identifier
+
+# Temporary XML written by docking scripts' compile_model() if a run is killed
+examples/docking/tmp*.xml
