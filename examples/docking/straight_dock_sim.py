@@ -43,13 +43,23 @@ WN, ZETA = 0.2, 1.0  # tracking PD between solves
 COLLISION_EVERY = 10  # check hulls every this many steps
 
 
-def compile_model(timestep: float):
-    spec = MjoSpec.from_xml_path(str(XML_PATH))
+def compile_model(timestep: float, xml_path=XML_PATH):
+    spec = MjoSpec.from_xml_path(str(xml_path))
     spec.mjorbit.use_j2 = False  # keep it simple: two-body gravity only
     spec.mjorbit.use_drag = False
     spec.mjorbit.use_srp = False
     spec.mjorbit.use_magnetic = False
     return spec.compile(mj_timestep=timestep)
+
+
+def track(plan, tau, x, mass=MASS):
+    """Thrust (world frame) to follow `plan` at `tau` s after it was made:
+    planned thrust (feedforward) + PD on the planned position/velocity."""
+    x_ref = np.array([np.interp(tau, plan["t"], plan["x"][:, i]) for i in range(6)])
+    k = min(int(tau / (plan["t"][1] - plan["t"][0])), len(plan["u"]) - 1)
+    u_ff = plan["u"][k] if tau < plan["t"][-1] else np.zeros(3)
+    e = x_ref - x
+    return u_ff + mass * (WN**2 * e[0:3] + 2 * ZETA * WN * e[3:6])
 
 
 class Controller:
@@ -88,14 +98,10 @@ class Controller:
                 self.plan, self.plan_time = sol, t
 
         if self.docked:  # hold the ports together
-            x_ref, u_ff = np.zeros(6), np.zeros(3)
-        else:  # follow the plan
-            p, tau = self.plan, t - self.plan_time
-            x_ref = np.array([np.interp(tau, p["t"], p["x"][:, i]) for i in range(6)])
-            k = min(int(tau / (p["t"][1] - p["t"][0])), len(p["u"]) - 1)
-            u_ff = p["u"][k]
-        e = x_ref - x
-        u = u_ff + MASS * (WN**2 * e[0:3] + 2 * ZETA * WN * e[3:6])
+            e = -x
+            u = MASS * (WN**2 * e[0:3] + 2 * ZETA * WN * e[3:6])
+        else:
+            u = track(self.plan, t - self.plan_time, x)
         return np.r_[np.clip(u, -THRUST_MAX, THRUST_MAX), np.zeros(3)]
 
 

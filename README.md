@@ -43,6 +43,8 @@ The work lives in [`examples/docking/`](examples/docking/):
 | `straight_dock_sim.py` | Two identical Soyuz, not spinning: the chaser flies straight in from 30 m and docks with a passive target. Receding-horizon CasADi + IPOPT plan with PD tracking in between; checks hull overlap with `collision_avoidance.hulls_overlap` (headless summary, `--plot`, or `--viewer`). |
 | `straight_dock_solver.py` | `DockingSolver`: minimum-fuel translational docking, direct multiple shooting, Clohessy-Wiltshire dynamics in the world axes, approach cone, soft-contact terminal condition. |
 | `straight_dock.xml` | Scene for the two above: target and chaser Soyuz nose to nose, chaser RCS only. |
+| `align_approach_sim.py` | Second step: the target is turned 90° (port facing −y) and the chaser starts 100 m away, off-axis, pointing −x. It flies to a hold point 30 m out on the docking axis (keep-out sphere, `DockingSolver` with a hold-point end state) while turning to face the port, holds there, then approaches and docks. Attitude is a PD on the reaction wheels. Same `--plot` / `--viewer` options. |
+| `align_approach.xml` | Scene for `align_approach_sim.py`. |
 
 Known limitations: collision checks use the convex hull of each mesh piece,
 and the meshes are split by material, not by shape, so the large ISS hulls

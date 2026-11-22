@@ -18,8 +18,10 @@ Cost: fuel, sum_k dt * sum_i |u_ik| (per-axis thrusters), written exactly as
       u = u_plus - u_minus with u_plus, u_minus >= 0.
 Constraints:
     |u_i| <= thrust_max                 (per-axis thruster limit)
-    inside an approach cone about the target's docking axis
-    r_N = 0, v_N = dock_speed toward the target (soft contact)
+    inside an approach cone about the target's docking axis (cone_deg=None: off)
+    outside a keep-out sphere around the target port (keep_out=None: off)
+    x_N = xf; by default r_N = 0, v_N = dock_speed toward the target (soft
+    contact). Pass xf = [hold point, 0] to fly to a hold point instead.
 """
 
 from __future__ import annotations
@@ -46,11 +48,11 @@ def radial_directions(r_eci_km, v_eci_km_s, times):
 
 class DockingSolver:
     def __init__(self, mass, thrust_max, dock_axis, N=40, cone_deg=10.0, cone_r0=0.1,
-                 dock_speed=0.05):
+                 dock_speed=0.05, keep_out=None):
         """dock_axis: unit vector out of the target port (world frame)."""
         self.N, self.m, self.Fmax, self.dock_speed = N, mass, thrust_max, dock_speed
-        a = ca.DM(np.asarray(dock_axis, float))
-        tan_c = float(np.tan(np.radians(cone_deg)))
+        self.dock_axis = np.asarray(dock_axis, float)
+        a = ca.DM(self.dock_axis)
 
         opti = ca.Opti()
         X = opti.variable(6, N + 1)
@@ -58,6 +60,7 @@ class DockingSolver:
         Um = opti.variable(3, N)
         U = Up - Um
         x0 = opti.parameter(6)
+        xf = opti.parameter(6)
         dt = opti.parameter()
         G = [opti.parameter(3, 3) for _ in range(N)]  # gravity gradient per interval
 
@@ -74,38 +77,45 @@ class DockingSolver:
             opti.subject_to(X[:, k + 1] == xk + dt / 6 * (k1 + 2 * k2 + 2 * k3 + k4))
         opti.subject_to(opti.bounded(0, ca.vec(Up), thrust_max))
         opti.subject_to(opti.bounded(0, ca.vec(Um), thrust_max))
-        for k in range(1, N + 1):  # approach cone about the docking axis
+        for k in range(1, N + 1):
             r = X[0:3, k]
-            s = ca.dot(a, r)
-            lat = r - s * a
-            opti.subject_to(ca.sumsqr(lat) <= (tan_c * s + cone_r0) ** 2)
-            opti.subject_to(s >= 0)
-        opti.subject_to(X[0:3, N] == 0)
-        opti.subject_to(X[3:6, N] == -dock_speed * a)
+            if cone_deg is not None:  # approach cone about the docking axis
+                s = ca.dot(a, r)
+                lat = r - s * a
+                tan_c = float(np.tan(np.radians(cone_deg)))
+                opti.subject_to(ca.sumsqr(lat) <= (tan_c * s + cone_r0) ** 2)
+                opti.subject_to(s >= 0)
+            if keep_out is not None:  # stay away from the target
+                opti.subject_to(ca.sumsqr(r) >= keep_out**2)
+        opti.subject_to(X[:, N] == xf)
 
         fuel = dt * ca.sum1(ca.vec(Up + Um)) / mass  # delta-v, m/s
         opti.minimize(fuel)
         opti.solver("ipopt", {"ipopt.print_level": 0, "print_time": False,
                               "ipopt.tol": 1e-8, "ipopt.mu_strategy": "adaptive"})
         self.opti, self.X, self.Up, self.Um = opti, X, Up, Um
-        self.x0, self.dt, self.G, self.fuel = x0, dt, G, fuel
+        self.x0, self.xf, self.dt, self.G, self.fuel = x0, xf, dt, G, fuel
 
-    def solve(self, x0, T, r_eci_km, v_eci_km_s, guess=None, shift=0.0):
+    def solve(self, x0, T, r_eci_km, v_eci_km_s, guess=None, shift=0.0, xf=None):
         """Plan from state x0 over T seconds. Returns a dict with node times
         t (N+1, from now), states x (N+1, 6), thrust u (N, 3) and solver stats.
         `guess` is a previous result made `shift` seconds ago, re-sampled as the
-        warm start."""
+        warm start. xf: end state (default: docked, closing at dock_speed)."""
         N, o = self.N, self.opti
         dt = T / N
         t = dt * np.arange(N + 1)
         n, rhat = radial_directions(r_eci_km, v_eci_km_s, t[:-1] + dt / 2)
         for k in range(N):
             o.set_value(self.G[k], n**2 * (3 * np.outer(rhat[k], rhat[k]) - np.eye(3)))
+        if xf is None:
+            xf = np.r_[np.zeros(3), -self.dock_speed * self.dock_axis]
         o.set_value(self.x0, x0)
+        o.set_value(self.xf, xf)
         o.set_value(self.dt, dt)
         if guess is None:  # straight line at constant speed
             s = np.linspace(0, 1, N + 1)[:, None]
-            xg = np.hstack([(1 - s) * x0[0:3], np.tile(-x0[0:3] / T, (N + 1, 1))])
+            xg = np.hstack([(1 - s) * x0[0:3] + s * xf[0:3],
+                            np.tile((xf[0:3] - x0[0:3]) / T, (N + 1, 1))])
             ug = np.zeros((N, 3))
         else:  # previous plan, shifted to the new start time
             tg = guess["t"] - shift
