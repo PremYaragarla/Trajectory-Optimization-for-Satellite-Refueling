@@ -80,8 +80,7 @@ class MppiCemSolver:
         T=90,
         num_samples=32,
         num_iter=4,
-        num_elite=8,
-        kappa=20.0,
+        kappa=50.0,
         sigma=(100.0, 100.0, 100.0, 40.0, 40.0, 40.0),
         thrust_lim=(-400.0, 400.0),  # ctrlrange in the XML
         torque_lim=(-150.0, 150.0),
@@ -112,7 +111,6 @@ class MppiCemSolver:
         self.dt = dt
         self.T = T
         self.num_samples = num_samples
-        self.num_elite = num_elite
         self.num_iter = num_iter
         self.kappa = kappa
         self.sigma = np.asarray(sigma, dtype=float)
