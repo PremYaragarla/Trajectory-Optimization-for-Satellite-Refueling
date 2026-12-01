@@ -63,6 +63,34 @@ def compile_model(mj_timestep: float) -> MjoModel:
         configured_path.unlink(missing_ok=True)
 
 
+def make_collision_model(xml_path, obstacle_body: str, robot_body: str):
+    """Plain MuJoCo copy of a scene with contacts on, filtered so only geom pairs
+    between the obstacle and robot bodies (and their children) are tested.
+    Returns (MjModel, MjData) for hulls_overlap."""
+    m = mujoco.MjModel.from_xml_path(str(xml_path))
+    d = mujoco.MjData(m)
+    m.opt.disableflags &= ~int(mujoco.mjtDisableBit.mjDSBL_CONTACT)
+    # The native CCD solver reports false contacts on the large ISS meshes.
+    m.opt.disableflags |= int(mujoco.mjtDisableBit.mjDSBL_NATIVECCD)
+    root = m.body_rootid[m.geom_bodyid]
+    is_coll = (m.geom_contype | m.geom_conaffinity) > 0
+    obstacle = is_coll & (root == m.body(obstacle_body).id)
+    robot = is_coll & (root == m.body(robot_body).id)
+    m.geom_contype[:] = 0
+    m.geom_conaffinity[:] = 0
+    m.geom_contype[obstacle], m.geom_conaffinity[obstacle] = 1, 2
+    m.geom_contype[robot], m.geom_conaffinity[robot] = 2, 1
+    return m, d
+
+
+def hulls_overlap(m, d, qpos) -> bool:
+    """True if the robot's convex hulls overlap the obstacle's at this qpos."""
+    d.qpos[:] = qpos
+    mujoco.mj_kinematics(m, d)
+    mujoco.mj_collision(m, d)
+    return bool((d.contact.dist[: d.ncon] < 0.0).any())
+
+
 class MppiCemSolver:
     """references/mppi_cem.py's MPPI/CEM solver, rolled out through mjorbit.
 
@@ -127,21 +155,9 @@ class MppiCemSolver:
         self.rate = sensor("soyuz_rate")
         self.port_pos = sensor("soyuz_port_pos")  # world frame, for visualization
 
-        # Obstacle = the ISS itself. A plain MuJoCo copy of the model with
-        # contacts on, filtered so only ISS <-> Soyuz geom pairs are tested.
-        m = self.collision_model = mujoco.MjModel.from_xml_path(str(XML_PATH))
-        self.collision_data = mujoco.MjData(m)
-        m.opt.disableflags &= ~int(mujoco.mjtDisableBit.mjDSBL_CONTACT)
-        # The native CCD solver reports false contacts on the large ISS meshes.
-        m.opt.disableflags |= int(mujoco.mjtDisableBit.mjDSBL_NATIVECCD)
-        root = m.body_rootid[m.geom_bodyid]
-        is_coll = (m.geom_contype | m.geom_conaffinity) > 0
-        iss = is_coll & (root == m.body("iss_main").id)
-        soyuz = is_coll & (root == m.body("soyuz").id)
-        m.geom_contype[:] = 0
-        m.geom_conaffinity[:] = 0
-        m.geom_contype[iss], m.geom_conaffinity[iss] = 1, 2
-        m.geom_contype[soyuz], m.geom_conaffinity[soyuz] = 2, 1
+        # Obstacle = the ISS itself; only ISS <-> Soyuz geom pairs are tested.
+        self.collision_model, self.collision_data = make_collision_model(
+            XML_PATH, "iss_main", "soyuz")
 
         self.viz = {}  # visualization only: filled by trajectory_rollout / solve_mppi
 
@@ -187,12 +203,7 @@ class MppiCemSolver:
 
     def obstacle_cost(self, qpos):
         """w_collision if the Soyuz hull overlaps the ISS at this qpos, else 0."""
-        m, d = self.collision_model, self.collision_data
-        d.qpos[:] = qpos
-        mujoco.mj_kinematics(m, d)
-        mujoco.mj_collision(m, d)
-        collision = bool((d.contact.dist[: d.ncon] < 0.0).any())
-        return self.w_collision * collision
+        return self.w_collision * hulls_overlap(self.collision_model, self.collision_data, qpos)
 
     def cost(self, states, controls, qpos):
         """Cost for states (T+1, 12), controls (T, 6) and qpos (T+1, nq)."""
