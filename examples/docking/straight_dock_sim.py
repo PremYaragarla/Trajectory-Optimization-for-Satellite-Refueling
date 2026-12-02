@@ -143,7 +143,7 @@ def summary(log, controller, data):
     print(f"lateral error:     {np.linalg.norm(lat) * 100:.1f} cm")
     # Docked = chaser port frame turned 180 deg about z from the target port frame.
     q = data.sensordata[controller.s["chaser_port_relquat"]]
-    print(f"attitude error:    {np.degrees(2 * np.arccos(min(abs(q[3]), 1.0))):.3f} deg (no torque applied)")
+    print(f"attitude error:    {np.degrees(2 * np.arccos(min(abs(q[3]), 1.0))):.3f} deg")
     print(f"fuel (delta-v):    {dv:.3f} m/s flown, {s[0]['fuel']:.3f} m/s first plan")
     print(f"solves:            {len(s)}, {sum(x['success'] for x in s)} converged, "
           f"every {REPLAN:g} s")

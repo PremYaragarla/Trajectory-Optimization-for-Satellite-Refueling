@@ -45,6 +45,8 @@ The work lives in [`examples/docking/`](examples/docking/):
 | `straight_dock.xml` | Scene for the two above: target and chaser Soyuz nose to nose, chaser RCS only. |
 | `align_approach_sim.py` | Second step: the target is turned 90° (port facing −y) and the chaser starts 100 m away, off-axis, pointing −x. It flies to a hold point 30 m out on the docking axis (keep-out sphere, `DockingSolver` with a hold-point end state) while turning to face the port, holds there, then approaches and docks. Attitude is a PD on the reaction wheels. Same `--plot` / `--viewer` options. |
 | `align_approach.xml` | Scene for `align_approach_sim.py`. |
+| `sixdof_solver.py` | `SixDofSolver`: 6-DOF version of `DockingSolver` (CasADi + IPOPT, direct multiple shooting, RK4, as in arXiv 2607.12130). Plans translation and attitude together: quaternion attitude in the state, body-axis thrust and reaction-wheel torque as controls, fuel + quadratic torque + attitude-error cost. |
+| `sixdof_dock_sim.py` | Both cases above with `SixDofSolver`, so the attitude is optimised instead of PD: `--scenario straight` or `--scenario align` (default), same `--plot` / `--viewer` options. |
 
 Known limitations: collision checks use the convex hull of each mesh piece,
 and the meshes are split by material, not by shape, so the large ISS hulls

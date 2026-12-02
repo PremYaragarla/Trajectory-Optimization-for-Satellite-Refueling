@@ -59,5 +59,9 @@
     <framelinvel name="target_port_vel" objtype="site" objname="target_port"/>
     <framequat name="chaser_port_relquat" objtype="site" objname="chaser_port"
                reftype="site" refname="target_port"/>
+    <!-- Attitude, for the 6-DOF planner (sixdof_dock_sim.py). -->
+    <framequat name="chaser_quat" objtype="site" objname="chaser_port"/>
+    <frameangvel name="chaser_rate" objtype="site" objname="chaser_port"/>
+    <framequat name="target_quat" objtype="site" objname="target_port"/>
   </sensor>
 </mujoco>
