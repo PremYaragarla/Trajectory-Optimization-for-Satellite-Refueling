@@ -1,0 +1,238 @@
+<mujoco model="interstellar_docking">
+  <compiler angle="radian" autolimits="true"/>
+  <!-- Units: m, kg, s. Gravity is off: mjorbit supplies orbital/differential
+       gravity. Contact is disabled; collision geoms (group 3) exist for
+       distance queries and can be enabled for contact studies. -->
+  <option timestep="0.01" gravity="0 0 0" integrator="RK4">
+    <flag contact="disable"/>
+  </option>
+  <visual>
+    <global offwidth="1920" offheight="1080" fovy="40"/>
+    <map znear="0.01" zfar="5000"/>
+    <headlight ambient="0.35 0.35 0.35" diffuse="0.6 0.6 0.6"/>
+  </visual>
+  <default>
+    <default class="visual">
+      <geom contype="0" conaffinity="0" group="1" mass="0"/>
+    </default>
+    <default class="collision">
+      <geom contype="1" conaffinity="1" group="3" mass="0" rgba="1 0.3 0.3 0.25"/>
+    </default>
+  </default>
+  <asset>
+    <material name="white" rgba="0.88 0.88 0.86 1" specular="0.3" shininess="0.3"/>
+    <material name="panel" rgba="0.52 0.58 0.68 1" specular="0.3" shininess="0.3"/>
+    <material name="gray" rgba="0.42 0.43 0.45 1" specular="0.3" shininess="0.3"/>
+    <material name="dark" rgba="0.10 0.10 0.11 1" specular="0.3" shininess="0.3"/>
+    <mesh name="endurance_damaged_white" file="assets/endurance_damaged_white.obj"/>
+    <mesh name="endurance_damaged_panel" file="assets/endurance_damaged_panel.obj"/>
+    <mesh name="endurance_damaged_gray" file="assets/endurance_damaged_gray.obj"/>
+    <mesh name="endurance_damaged_dark" file="assets/endurance_damaged_dark.obj"/>
+    <mesh name="ranger_white" file="assets/ranger_white.obj"/>
+    <mesh name="ranger_gray" file="assets/ranger_gray.obj"/>
+    <mesh name="ranger_dark" file="assets/ranger_dark.obj"/>
+    <mesh name="debris_shape0" file="assets/debris_shape0.obj"/>
+    <mesh name="debris_shape1" file="assets/debris_shape1.obj"/>
+    <mesh name="debris_shape2" file="assets/debris_shape2.obj"/>
+    <mesh name="debris_shape3" file="assets/debris_shape3.obj"/>
+    <mesh name="debris_shape4" file="assets/debris_shape4.obj"/>
+    <mesh name="debris_shape5" file="assets/debris_shape5.obj"/>
+  </asset>
+
+  <worldbody>
+    <light pos="0 0 300" dir="0 0 -1" directional="true" diffuse="0.8 0.8 0.8"/>
+    <light pos="200 -200 -100" dir="-1 1 0.5" directional="true" diffuse="0.3 0.3 0.35"/>
+    <camera name="chase" mode="targetbody" target="endurance" pos="35 -110 -95"/>
+    <camera name="axial_up" mode="targetbody" target="endurance" pos="0.5 0 -140"/>
+
+    <!-- ===================== Endurance (target) ===================== -->
+    <body name="endurance" pos="-0 -0 -0" quat="1 0 0 0">
+      <freejoint name="endurance_free"/>
+      <!-- Lumped mass properties computed from the solid parts in build_models.py -->
+      <inertial pos="0 0 0" mass="309500" fullinertia="1.14108e+08 1.14108e+08 2.26077e+08 5.17512e-09 2.48358e-10 -2.37758e-10"/>
+      <geom name="endurance_vis_white" type="mesh" mesh="endurance_damaged_white" material="white" class="visual"/>
+      <geom name="endurance_vis_panel" type="mesh" mesh="endurance_damaged_panel" material="panel" class="visual"/>
+      <geom name="endurance_vis_gray" type="mesh" mesh="endurance_damaged_gray" material="gray" class="visual"/>
+      <geom name="endurance_vis_dark" type="mesh" mesh="endurance_damaged_dark" material="dark" class="visual"/>
+      <geom class="collision" name="end_col_mod0" type="box" pos="28 0 0" quat="0.70711 0 0 -0.70711" size="5.5 4 3.25"/>
+      <geom class="collision" name="end_col_mod1" type="box" pos="24.249 14 0" quat="0.86603 0 0 -0.5" size="5.5 4 3.25"/>
+      <geom class="collision" name="end_col_mod2" type="box" pos="14 24.249 0" quat="0.96593 0 0 -0.25882" size="5.5 4 3.25"/>
+      <geom class="collision" name="end_col_mod3" type="box" pos="1.7145e-15 28 0" quat="1 0 0 0" size="5.5 4 3.25"/>
+      <geom class="collision" name="end_col_mod4" type="box" pos="-14 24.249 0" quat="0.96593 0 0 0.25882" size="5.5 4 3.25"/>
+      <geom class="collision" name="end_col_mod5" type="box" pos="-24.249 14 0" quat="0.86603 0 0 0.5" size="5.5 4 3.25"/>
+      <geom class="collision" name="end_col_mod8" type="box" pos="-14 -24.249 0" quat="0.25882 0 0 0.96593" size="5.5 4 3.25"/>
+      <geom class="collision" name="end_col_mod9" type="box" pos="-5.1435e-15 -28 0" quat="6.1232e-17 0 0 1" size="5.5 4 3.25"/>
+      <geom class="collision" name="end_col_mod10" type="box" pos="14 -24.249 0" quat="0.25882 -0 -0 -0.96593" size="5.5 4 3.25"/>
+      <geom class="collision" name="end_col_mod11" type="box" pos="24.249 -14 0" quat="0.5 -0 -0 -0.86603" size="5.5 4 3.25"/>
+      <geom class="collision" name="end_col_hub" type="cylinder" size="3.0 6.0"/>
+      <geom class="collision" name="end_col_spoke1" type="capsule" fromto="2.1213 2.1213 0 18.668 18.668 0" size="1.0"/>
+      <geom class="collision" name="end_col_spoke4" type="capsule" fromto="-2.1213 2.1213 0 -18.668 18.668 0" size="1.0"/>
+      <geom class="collision" name="end_col_spoke7" type="capsule" fromto="-2.1213 -2.1213 0 -18.668 -18.668 0" size="1.0"/>
+      <geom class="collision" name="end_col_spoke10" type="capsule" fromto="2.1213 -2.1213 0 18.668 -18.668 0" size="1.0"/>
+      <site name="endurance_com" pos="0 0 0" size="0.4" rgba="0.2 0.6 1 0.6" group="4"/>
+      <body name="endurance_dock_port" pos="0 0 -6" quat="6.123234e-17 1 0 0">
+        <site name="endurance_dock_port_site" size="0.3" rgba="0 1 0 1" group="4"/>
+        <site name="endurance_dock_port_axis" type="cylinder" pos="0 0 0.6" size="0.06 0.6" rgba="0 1 0 0.8" group="4"/>
+      </body>
+    </body>
+
+    <!-- ===================== Ranger (chaser) ===================== -->
+    <body name="ranger" pos="-0.0070375 1.999e-16 -67.85" quat="1 9.9348e-16 -0.00054934 6.1304e-19">
+      <freejoint name="ranger_free"/>
+      <!-- Lumped mass properties computed from the solid parts in build_models.py -->
+      <inertial pos="0.00718853 -1.36424e-16 0.137496" mass="40000" fullinertia="263339 2.1388e+06 2.35574e+06 1.45519e-11 2298.9 2.72848e-12"/>
+      <geom name="ranger_vis_white" type="mesh" mesh="ranger_white" material="white" class="visual"/>
+      <geom name="ranger_vis_gray" type="mesh" mesh="ranger_gray" material="gray" class="visual"/>
+      <geom name="ranger_vis_dark" type="mesh" mesh="ranger_dark" material="dark" class="visual"/>
+      <geom class="collision" name="ranger_col_hull" type="box" pos="-2.25 0 0.05" size="9.75 4.4 1.2"/>
+      <geom class="collision" name="ranger_col_nose" type="box" pos="9.6 0 0.2" size="2.5 4.0 1.8"/>
+      <geom class="collision" name="ranger_col_wing_l" type="box" pos="-9.5 4.8 1.0" size="2.2 1.5 0.9"/>
+      <geom class="collision" name="ranger_col_wing_r" type="box" pos="-9.5 -4.8 1.0" size="2.2 1.5 0.9"/>
+      <site name="ranger_com" pos="0.00718853 -1.36424e-16 0.137496" size="0.4" rgba="0.2 0.6 1 0.6" group="4"/>
+      <body name="ranger_dock_port" pos="0.00907 3.476e-15 1.85" quat="1.05471e-15 0.9999998 -5.793997e-19 -0.0005493448">
+        <site name="ranger_dock_port_site" size="0.3" rgba="0 1 0 1" group="4"/>
+        <site name="ranger_dock_port_axis" type="cylinder" pos="0 0 0.6" size="0.06 0.6" rgba="0 1 0 0.8" group="4"/>
+      </body>
+    </body>
+
+    <!-- ===================== Debris field (hazards) ===================== -->
+    <body name="debris0" pos="-38.951 16.087 -37.75" quat="0.39153 0.83527 0.33723 0.18788">
+      <freejoint/>
+      <geom type="mesh" mesh="debris_shape0" material="white" mass="422.1"
+            contype="1" conaffinity="1" group="1"/>
+    </body>
+    <body name="debris1" pos="-26.738 -21.853 2.8671" quat="0.22273 -0.45133 0.34577 -0.79192">
+      <freejoint/>
+      <geom type="mesh" mesh="debris_shape1" material="gray" mass="77.9"
+            contype="1" conaffinity="1" group="1"/>
+    </body>
+    <body name="debris2" pos="-5.2475 -14.985 -6.9873" quat="0.61134 0.51498 -0.4261 0.42367">
+      <freejoint/>
+      <geom type="mesh" mesh="debris_shape2" material="dark" mass="218.7"
+            contype="1" conaffinity="1" group="1"/>
+    </body>
+    <body name="debris3" pos="-40.61 -15.786 -22.892" quat="0.502 -0.16845 0.74937 -0.39758">
+      <freejoint/>
+      <geom type="mesh" mesh="debris_shape3" material="white" mass="276.3"
+            contype="1" conaffinity="1" group="1"/>
+    </body>
+    <body name="debris4" pos="-18.313 -31.306 -15.251" quat="0.42418 -0.33832 -0.73337 0.40961">
+      <freejoint/>
+      <geom type="mesh" mesh="debris_shape4" material="gray" mass="337.8"
+            contype="1" conaffinity="1" group="1"/>
+    </body>
+    <body name="debris5" pos="-37.995 17.611 -67.728" quat="0.86576 -0.062749 0.49621 -0.017208">
+      <freejoint/>
+      <geom type="mesh" mesh="debris_shape5" material="dark" mass="153.1"
+            contype="1" conaffinity="1" group="1"/>
+    </body>
+    <body name="debris6" pos="-26.112 12.573 -25.721" quat="-0.23112 -0.63085 0.68136 0.29047">
+      <freejoint/>
+      <geom type="mesh" mesh="debris_shape0" material="white" mass="566.1"
+            contype="1" conaffinity="1" group="1"/>
+    </body>
+    <body name="debris7" pos="-14.265 -24.001 -20.648" quat="-0.27956 0.92007 0.023831 -0.27339">
+      <freejoint/>
+      <geom type="mesh" mesh="debris_shape1" material="gray" mass="71.8"
+            contype="1" conaffinity="1" group="1"/>
+    </body>
+    <body name="debris8" pos="-9.3611 -36.48 -5.9493" quat="0.25966 -0.86662 0.39707 0.15455">
+      <freejoint/>
+      <geom type="mesh" mesh="debris_shape2" material="dark" mass="394.6"
+            contype="1" conaffinity="1" group="1"/>
+    </body>
+    <body name="debris9" pos="-37.39 -2.9488 -5.2893" quat="-0.36559 -0.35938 -0.5495 -0.65973">
+      <freejoint/>
+      <geom type="mesh" mesh="debris_shape3" material="white" mass="535.4"
+            contype="1" conaffinity="1" group="1"/>
+    </body>
+    <body name="debris10" pos="-12.817 -8.3552 -22.094" quat="-0.8733 0.34321 0.18516 0.29201">
+      <freejoint/>
+      <geom type="mesh" mesh="debris_shape4" material="gray" mass="503.1"
+            contype="1" conaffinity="1" group="1"/>
+    </body>
+    <body name="debris11" pos="-37.524 -3.9363 -15.846" quat="0.71769 0.61736 0.31375 -0.073176">
+      <freejoint/>
+      <geom type="mesh" mesh="debris_shape5" material="dark" mass="64.7"
+            contype="1" conaffinity="1" group="1"/>
+    </body>
+    <body name="debris12" pos="-31.881 3.5679 -27.722" quat="0.34607 -0.062239 -0.89225 -0.28329">
+      <freejoint/>
+      <geom type="mesh" mesh="debris_shape0" material="white" mass="411.5"
+            contype="1" conaffinity="1" group="1"/>
+    </body>
+    <body name="debris13" pos="-11.49 -2.4138 -59.971" quat="0.16833 -0.65386 0.19555 -0.71126">
+      <freejoint/>
+      <geom type="mesh" mesh="debris_shape1" material="gray" mass="254.4"
+            contype="1" conaffinity="1" group="1"/>
+    </body>
+    <body name="debris14" pos="-27.791 3.0896 -51.444" quat="0.61187 0.1479 0.77142 -0.093035">
+      <freejoint/>
+      <geom type="mesh" mesh="debris_shape2" material="dark" mass="368.5"
+            contype="1" conaffinity="1" group="1"/>
+    </body>
+  </worldbody>
+
+  <!-- Conditional docking latch: inactive during approach. At capture, set it
+       active (plain MuJoCo: data.eq_active[0] = 1; mjorbit: recompile with
+       active="true" and transfer state, as in mjorbit's capture demo). -->
+  <equality>
+    <weld name="dock_latch" body1="endurance_dock_port" body2="ranger_dock_port"
+          relpose="0 0 0 1 0 0 0" active="false" solref="0.1 1"/>
+  </equality>
+
+  <!-- ===================== Ranger actuation =====================
+       Fully actuated 6-DOF stand-in for the Ranger RCS (same pattern as the
+       Soyuz in mjorbit's ISS example). All motors act through ranger_com so
+       ctrl is body-frame force [N] and torque [N m].
+         translation: +/-4 kN per axis   (0.1 m/s^2 at 40 t; fixed, non-gimbaled thrusters)
+         roll (x):    +/-3.0e5 N m       (~6 s to spin up to 68 rpm)
+         pitch/yaw:   +/-8.0e5 N m
+       These are tunable assumptions, not film data. For per-thruster fuel
+       bookkeeping, replace these with mjorbit <thruster> elements. -->
+  <actuator>
+    <motor name="ranger_fx" site="ranger_com" gear="1 0 0 0 0 0" ctrlrange="-4000 4000"/>
+    <motor name="ranger_fy" site="ranger_com" gear="0 1 0 0 0 0" ctrlrange="-4000 4000"/>
+    <motor name="ranger_fz" site="ranger_com" gear="0 0 1 0 0 0" ctrlrange="-4000 4000"/>
+    <motor name="ranger_tx" site="ranger_com" gear="0 0 0 1 0 0" ctrlrange="-300000 300000"/>
+    <motor name="ranger_ty" site="ranger_com" gear="0 0 0 0 1 0" ctrlrange="-800000 800000"/>
+    <motor name="ranger_tz" site="ranger_com" gear="0 0 0 0 0 1" ctrlrange="-800000 800000"/>
+  </actuator>
+
+  <sensor>
+    <framepos name="end_port_pos" objtype="site" objname="endurance_dock_port_site"/>
+    <framequat name="end_port_quat" objtype="site" objname="endurance_dock_port_site"/>
+    <framepos name="ranger_port_pos" objtype="site" objname="ranger_dock_port_site"/>
+    <framequat name="ranger_port_quat" objtype="site" objname="ranger_dock_port_site"/>
+    <!-- Ranger port relative to the Endurance port, expressed in the Endurance port frame -->
+    <framepos name="port_rel_pos" objtype="site" objname="ranger_dock_port_site"
+              reftype="site" refname="endurance_dock_port_site"/>
+    <framequat name="port_rel_quat" objtype="site" objname="ranger_dock_port_site"
+               reftype="site" refname="endurance_dock_port_site"/>
+    <framelinvel name="port_rel_linvel" objtype="site" objname="ranger_dock_port_site"
+                 reftype="site" refname="endurance_dock_port_site"/>
+    <frameangvel name="port_rel_angvel" objtype="site" objname="ranger_dock_port_site"
+                 reftype="site" refname="endurance_dock_port_site"/>
+    <frameangvel name="endurance_angvel" objtype="body" objname="endurance"/>
+    <frameangvel name="ranger_angvel" objtype="body" objname="ranger"/>
+  </sensor>
+
+  <!-- No mjorbit config block here so the file also loads in plain MuJoCo;
+       run_docking.py injects it before compiling with mjorbit. -->
+
+  <!-- Keyframes. Endurance CoM at the world origin, spinning about its CoM.
+       approach: Ranger 60 m below the hub port on the spin axis, at rest.
+       docked:   Ranger latched and co-rotating (start of the de-spin problem). -->
+  <keyframe>
+    <key name="nominal_5p6rpm" time="0" qpos="-0 -0 -0 1 0 0 0 -0.00703745772 1.99901483e-16 -67.8500088 0.999999849 9.93478077e-16 -0.000549344752 6.13037379e-19 -38.9507264 16.0871959 -37.7502354 0.391526403 0.835273444 0.337233373 0.187880285 -26.7382462 -21.8526323 2.86705313 0.222727473 -0.451330172 0.345771227 -0.791919066 -5.24749295 -14.9853963 -6.98733871 0.611340959 0.514984028 -0.426098725 0.423666801 -40.6096586 -15.7860347 -22.8924359 0.501999662 -0.16845198 0.749367456 -0.397578527 -18.312761 -31.3064109 -15.2508063 0.424179106 -0.338323573 -0.733367036 0.409612056 -37.9954166 17.6113034 -67.7283375 0.86575852 -0.0627488153 0.496214314 -0.017208322 -26.1116363 12.5731696 -25.7209099 -0.231123859 -0.630845141 0.681355288 0.290467109 -14.2653338 -24.00133 -20.6480439 -0.279564012 0.920071499 0.0238312686 -0.273394351 -9.36108817 -36.47965 -5.94931965 0.259664127 -0.866615981 0.397071635 0.154549018 -37.3898528 -2.94879252 -5.28930738 -0.365587038 -0.359381563 -0.549501544 -0.659726506 -12.8165626 -8.35518092 -22.0937525 -0.873298687 0.343208131 0.185163062 0.292014079 -37.5240718 -3.93632617 -15.84645 0.717686617 0.617359419 0.31374914 -0.0731761182 -31.8808481 3.5679026 -27.7217707 0.346065537 -0.0622394156 -0.892252358 -0.28328542 -11.4898483 -2.41381976 -59.9709108 0.168331966 -0.653855221 0.195550461 -0.711264871 -27.7910904 3.08959424 -51.4442806 0.611868283 0.147900444 0.771418893 -0.0930352301"
+         qvel="0 0 0 0 0 0.586430629 0 0 0 0 0 0 -0.462160958 0.732247728 0.00799475815 0 0 0 -0.534879877 -0.433080788 -0.82714481 0 0 0 0.0701971828 0.466840439 -0.872414581 0 0 0 -0.329957258 -0.596312672 0.272870498 0 0 0 0.599353756 -0.649530827 0.175008214 0 0 0 -0.453777053 0.181546206 0.705904992 0 0 0 0.209322148 0.753404616 -0.0844250395 0 0 0 0.704614255 -1.09180623 0.517033846 0 0 0 -0.786529349 -1.40064975 0.490133435 0 0 0 -0.243182388 -0.00481726116 -0.147481843 0 0 0 -0.918110682 -1.20453268 0.303408643 0 0 0 -0.92980226 0.0755131916 -0.46978477 0 0 0 0.135223073 -0.00920504074 -0.00841783808 0 0 0 -0.565884885 0.610503903 -0.0128835402 0 0 0 -0.8090344 -0.273872644 0.80013591 0 0 0"/>
+    <key name="tumble_5p6rpm_0p5deg" time="0" qpos="-0 -0 -0 1 0 0 0 -0.00703745772 1.99901483e-16 -67.8500088 0.999999849 9.93478077e-16 -0.000549344752 6.13037379e-19 -38.9507264 16.0871959 -37.7502354 0.391526403 0.835273444 0.337233373 0.187880285 -26.7382462 -21.8526323 2.86705313 0.222727473 -0.451330172 0.345771227 -0.791919066 -5.24749295 -14.9853963 -6.98733871 0.611340959 0.514984028 -0.426098725 0.423666801 -40.6096586 -15.7860347 -22.8924359 0.501999662 -0.16845198 0.749367456 -0.397578527 -18.312761 -31.3064109 -15.2508063 0.424179106 -0.338323573 -0.733367036 0.409612056 -37.9954166 17.6113034 -67.7283375 0.86575852 -0.0627488153 0.496214314 -0.017208322 -26.1116363 12.5731696 -25.7209099 -0.231123859 -0.630845141 0.681355288 0.290467109 -14.2653338 -24.00133 -20.6480439 -0.279564012 0.920071499 0.0238312686 -0.273394351 -9.36108817 -36.47965 -5.94931965 0.259664127 -0.866615981 0.397071635 0.154549018 -37.3898528 -2.94879252 -5.28930738 -0.365587038 -0.359381563 -0.549501544 -0.659726506 -12.8165626 -8.35518092 -22.0937525 -0.873298687 0.343208131 0.185163062 0.292014079 -37.5240718 -3.93632617 -15.84645 0.717686617 0.617359419 0.31374914 -0.0731761182 -31.8808481 3.5679026 -27.7217707 0.346065537 -0.0622394156 -0.892252358 -0.28328542 -11.4898483 -2.41381976 -59.9709108 0.168331966 -0.653855221 0.195550461 -0.711264871 -27.7910904 3.08959424 -51.4442806 0.611868283 0.147900444 0.771418893 -0.0930352301"
+         qvel="0 0 0 0.0051175077 0 0.586408299 0 0 0 0 0 0 -0.462160958 0.732247728 0.00799475815 0 0 0 -0.534879877 -0.433080788 -0.82714481 0 0 0 0.0701971828 0.466840439 -0.872414581 0 0 0 -0.329957258 -0.596312672 0.272870498 0 0 0 0.599353756 -0.649530827 0.175008214 0 0 0 -0.453777053 0.181546206 0.705904992 0 0 0 0.209322148 0.753404616 -0.0844250395 0 0 0 0.704614255 -1.09180623 0.517033846 0 0 0 -0.786529349 -1.40064975 0.490133435 0 0 0 -0.243182388 -0.00481726116 -0.147481843 0 0 0 -0.918110682 -1.20453268 0.303408643 0 0 0 -0.92980226 0.0755131916 -0.46978477 0 0 0 0.135223073 -0.00920504074 -0.00841783808 0 0 0 -0.565884885 0.610503903 -0.0128835402 0 0 0 -0.8090344 -0.273872644 0.80013591 0 0 0"/>
+    <key name="onscreen_20rpm" time="0" qpos="-0 -0 -0 1 0 0 0 -0.00703745772 1.99901483e-16 -67.8500088 0.999999849 9.93478077e-16 -0.000549344752 6.13037379e-19 -38.9507264 16.0871959 -37.7502354 0.391526403 0.835273444 0.337233373 0.187880285 -26.7382462 -21.8526323 2.86705313 0.222727473 -0.451330172 0.345771227 -0.791919066 -5.24749295 -14.9853963 -6.98733871 0.611340959 0.514984028 -0.426098725 0.423666801 -40.6096586 -15.7860347 -22.8924359 0.501999662 -0.16845198 0.749367456 -0.397578527 -18.312761 -31.3064109 -15.2508063 0.424179106 -0.338323573 -0.733367036 0.409612056 -37.9954166 17.6113034 -67.7283375 0.86575852 -0.0627488153 0.496214314 -0.017208322 -26.1116363 12.5731696 -25.7209099 -0.231123859 -0.630845141 0.681355288 0.290467109 -14.2653338 -24.00133 -20.6480439 -0.279564012 0.920071499 0.0238312686 -0.273394351 -9.36108817 -36.47965 -5.94931965 0.259664127 -0.866615981 0.397071635 0.154549018 -37.3898528 -2.94879252 -5.28930738 -0.365587038 -0.359381563 -0.549501544 -0.659726506 -12.8165626 -8.35518092 -22.0937525 -0.873298687 0.343208131 0.185163062 0.292014079 -37.5240718 -3.93632617 -15.84645 0.717686617 0.617359419 0.31374914 -0.0731761182 -31.8808481 3.5679026 -27.7217707 0.346065537 -0.0622394156 -0.892252358 -0.28328542 -11.4898483 -2.41381976 -59.9709108 0.168331966 -0.653855221 0.195550461 -0.711264871 -27.7910904 3.08959424 -51.4442806 0.611868283 0.147900444 0.771418893 -0.0930352301"
+         qvel="0 0 0 0 0 2.0943951 0 0 0 0 0 0 -0.462160958 0.732247728 0.00799475815 0 0 0 -0.534879877 -0.433080788 -0.82714481 0 0 0 0.0701971828 0.466840439 -0.872414581 0 0 0 -0.329957258 -0.596312672 0.272870498 0 0 0 0.599353756 -0.649530827 0.175008214 0 0 0 -0.453777053 0.181546206 0.705904992 0 0 0 0.209322148 0.753404616 -0.0844250395 0 0 0 0.704614255 -1.09180623 0.517033846 0 0 0 -0.786529349 -1.40064975 0.490133435 0 0 0 -0.243182388 -0.00481726116 -0.147481843 0 0 0 -0.918110682 -1.20453268 0.303408643 0 0 0 -0.92980226 0.0755131916 -0.46978477 0 0 0 0.135223073 -0.00920504074 -0.00841783808 0 0 0 -0.565884885 0.610503903 -0.0128835402 0 0 0 -0.8090344 -0.273872644 0.80013591 0 0 0"/>
+    <key name="film_68rpm" time="0" qpos="-0 -0 -0 1 0 0 0 -0.00703745772 1.99901483e-16 -67.8500088 0.999999849 9.93478077e-16 -0.000549344752 6.13037379e-19 -38.9507264 16.0871959 -37.7502354 0.391526403 0.835273444 0.337233373 0.187880285 -26.7382462 -21.8526323 2.86705313 0.222727473 -0.451330172 0.345771227 -0.791919066 -5.24749295 -14.9853963 -6.98733871 0.611340959 0.514984028 -0.426098725 0.423666801 -40.6096586 -15.7860347 -22.8924359 0.501999662 -0.16845198 0.749367456 -0.397578527 -18.312761 -31.3064109 -15.2508063 0.424179106 -0.338323573 -0.733367036 0.409612056 -37.9954166 17.6113034 -67.7283375 0.86575852 -0.0627488153 0.496214314 -0.017208322 -26.1116363 12.5731696 -25.7209099 -0.231123859 -0.630845141 0.681355288 0.290467109 -14.2653338 -24.00133 -20.6480439 -0.279564012 0.920071499 0.0238312686 -0.273394351 -9.36108817 -36.47965 -5.94931965 0.259664127 -0.866615981 0.397071635 0.154549018 -37.3898528 -2.94879252 -5.28930738 -0.365587038 -0.359381563 -0.549501544 -0.659726506 -12.8165626 -8.35518092 -22.0937525 -0.873298687 0.343208131 0.185163062 0.292014079 -37.5240718 -3.93632617 -15.84645 0.717686617 0.617359419 0.31374914 -0.0731761182 -31.8808481 3.5679026 -27.7217707 0.346065537 -0.0622394156 -0.892252358 -0.28328542 -11.4898483 -2.41381976 -59.9709108 0.168331966 -0.653855221 0.195550461 -0.711264871 -27.7910904 3.08959424 -51.4442806 0.611868283 0.147900444 0.771418893 -0.0930352301"
+         qvel="0 0 0 0 0 7.12094335 0 0 0 0 0 0 -0.462160958 0.732247728 0.00799475815 0 0 0 -0.534879877 -0.433080788 -0.82714481 0 0 0 0.0701971828 0.466840439 -0.872414581 0 0 0 -0.329957258 -0.596312672 0.272870498 0 0 0 0.599353756 -0.649530827 0.175008214 0 0 0 -0.453777053 0.181546206 0.705904992 0 0 0 0.209322148 0.753404616 -0.0844250395 0 0 0 0.704614255 -1.09180623 0.517033846 0 0 0 -0.786529349 -1.40064975 0.490133435 0 0 0 -0.243182388 -0.00481726116 -0.147481843 0 0 0 -0.918110682 -1.20453268 0.303408643 0 0 0 -0.92980226 0.0755131916 -0.46978477 0 0 0 0.135223073 -0.00920504074 -0.00841783808 0 0 0 -0.565884885 0.610503903 -0.0128835402 0 0 0 -0.8090344 -0.273872644 0.80013591 0 0 0"/>
+    <key name="docked_5p6rpm" time="0" qpos="-0 -0 -0 1 0 0 0 -0.00703745772 1.99901483e-16 -7.85000885 0.999999849 9.93478077e-16 -0.000549344752 6.13037379e-19 -38.9507264 16.0871959 -37.7502354 0.391526403 0.835273444 0.337233373 0.187880285 -26.7382462 -21.8526323 2.86705313 0.222727473 -0.451330172 0.345771227 -0.791919066 -5.24749295 -14.9853963 -6.98733871 0.611340959 0.514984028 -0.426098725 0.423666801 -40.6096586 -15.7860347 -22.8924359 0.501999662 -0.16845198 0.749367456 -0.397578527 -18.312761 -31.3064109 -15.2508063 0.424179106 -0.338323573 -0.733367036 0.409612056 -37.9954166 17.6113034 -67.7283375 0.86575852 -0.0627488153 0.496214314 -0.017208322 -26.1116363 12.5731696 -25.7209099 -0.231123859 -0.630845141 0.681355288 0.290467109 -14.2653338 -24.00133 -20.6480439 -0.279564012 0.920071499 0.0238312686 -0.273394351 -9.36108817 -36.47965 -5.94931965 0.259664127 -0.866615981 0.397071635 0.154549018 -37.3898528 -2.94879252 -5.28930738 -0.365587038 -0.359381563 -0.549501544 -0.659726506 -12.8165626 -8.35518092 -22.0937525 -0.873298687 0.343208131 0.185163062 0.292014079 -37.5240718 -3.93632617 -15.84645 0.717686617 0.617359419 0.31374914 -0.0731761182 -31.8808481 3.5679026 -27.7217707 0.346065537 -0.0622394156 -0.892252358 -0.28328542 -11.4898483 -2.41381976 -59.9709108 0.168331966 -0.653855221 0.195550461 -0.711264871 -27.7910904 3.08959424 -51.4442806 0.611868283 0.147900444 0.771418893 -0.0930352301"
+         qvel="0 0 0 0 0 0.586430629 -1.17228353e-16 -0.00412698076 0 0.000644305079 1.16521138e-15 0.586430275 -0.462160958 0.732247728 0.00799475815 0 0 0 -0.534879877 -0.433080788 -0.82714481 0 0 0 0.0701971828 0.466840439 -0.872414581 0 0 0 -0.329957258 -0.596312672 0.272870498 0 0 0 0.599353756 -0.649530827 0.175008214 0 0 0 -0.453777053 0.181546206 0.705904992 0 0 0 0.209322148 0.753404616 -0.0844250395 0 0 0 0.704614255 -1.09180623 0.517033846 0 0 0 -0.786529349 -1.40064975 0.490133435 0 0 0 -0.243182388 -0.00481726116 -0.147481843 0 0 0 -0.918110682 -1.20453268 0.303408643 0 0 0 -0.92980226 0.0755131916 -0.46978477 0 0 0 0.135223073 -0.00920504074 -0.00841783808 0 0 0 -0.565884885 0.610503903 -0.0128835402 0 0 0 -0.8090344 -0.273872644 0.80013591 0 0 0"/>
+  </keyframe>
+</mujoco>

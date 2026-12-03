@@ -55,3 +55,5 @@ examples/ppo/logs/
 
 # Temporary XML written by docking scripts' compile_model() if a run is killed
 examples/docking/tmp*.xml
+__pycache__/
+*.png
