@@ -31,15 +31,22 @@ import time
 import traceback
 from pathlib import Path
 
+import casadi as ca
 import mujoco
 import numpy as np
+from align_approach_sim import ATT_WN, TORQUE_MAX, J, attitude_error
 from collision_avoidance import circular_orbit_eci, make_collision_model
 from scipy.spatial import ConvexHull
+from straight_dock_sim import track
 from straight_dock_solver import DockingSolver
 
 from mjorbit.constants import R_EARTH
 
-XML_PATH = Path(__file__).with_name("collision_avoidance.xml")
+# Scene: True = ISS collision from CoACD convex pieces (collision_avoidance_coacd.xml,
+# made by make_coacd_iss.py); False = MuJoCo's one convex hull per ISS mesh (6 fat hulls).
+USE_COACD = True
+XML_PATH = Path(__file__).with_name(
+    "collision_avoidance_coacd.xml" if USE_COACD else "collision_avoidance.xml")
 OBSTACLE_BODY = "iss_main"  # top-level body treated as the obstacle
 ROBOT_BODY = "soyuz"  # top-level body that moves (the chaser)
 TARGET_SITE = "iss_dock_site"  # docking-port sites (frames in the XML)
@@ -63,6 +70,17 @@ A_MAX = 0.5 * 400.0 / MASS  # m/s^2, half the thrust authority, leaves room to c
 THRUST_MAX = 400.0  # N per body axis (XML); /sqrt(3) per world axis while turning
 KEEP_OUT = 20.0  # m, the solver's only obstacle: a sphere around the target port
 N_SOLVER = 40  # shooting intervals (also the number of guess intervals)
+
+SCP_ROUNDS = 4  # corridor rebuilt around each solution, up to this many solves
+CORRIDOR_BUFFER = 0.1  # m, extra clearance in the corridor planes
+PRUNE_DIST = 25.0  # m, hulls farther than this (bounding-sphere bound) get no plane
+TRUST_RADIUS = 10.0  # m, max move of a node per corridor round (keeps pruning safe)
+assert PRUNE_DIST - TRUST_RADIUS > CLEARANCE + CORRIDOR_BUFFER
+
+# Flying the plan (PlanTracker / fly_headless)
+SIM_TIMESTEP = 0.01  # s, physics step (as in the viewer)
+FLY_HOLD = 60.0  # s, keep holding the hold point after the plan ends
+COLLISION_EVERY = 10  # steps between hull checks of the actual pose
 
 
 class PathPlanner:
@@ -307,6 +325,304 @@ def time_parameterize(path, N):
     x = np.hstack([pos, vel])  # DockingSolver state order: x = [r, v]
     return T, dict(t=t, x=x, u=u)
 
+# --- Corridor: separating planes between the chaser and each obstacle hull ----
+
+
+class Corridor:
+    """Safe corridor around a trajectory, as linear constraints on the port.
+
+    For every segment k (node k -> node k+1) and every obstacle hull j NEAR it,
+    a small LP finds the plane that best separates hull j from the chaser swept
+    along the segment (maximum margin). Because the chaser only translates while
+    planning (fixed attitude), moving the port to r moves every chaser vertex
+    by the same amount, so "chaser on its side of the plane with CLEARANCE to
+    spare" is ONE linear inequality on the port position:
+
+        n_kj . r  >=  b_kj
+
+    The region satisfying all of node k's planes is convex. The solver puts
+    node k AND node k+1 inside node k's planes, so the straight segment between
+    them is inside too. Positions are relative to the ISS port with the ISS
+    at its XML pose, the same frame (and units, m) the solver works in.
+
+    Pruning (needed with many CoACD pieces): a hull only gets a plane for
+    segment k if a cheap bounding-sphere bound says it may come within
+    PRUNE_DIST of the chaser swept along that segment. The solver also limits
+    each node to TRUST_RADIUS from the reference per round, so a node can never
+    reach a skipped hull: it stays >= PRUNE_DIST - TRUST_RADIUS away from it.
+    """
+
+    def __init__(self, planner, clearance=CLEARANCE):
+        m, d = planner.m, planner.d
+        self.clearance = clearance
+        root = m.body_rootid[m.geom_bodyid]
+        coll = (m.geom_contype | m.geom_conaffinity) > 0
+        obstacle = np.flatnonzero(coll & (root == m.body(OBSTACLE_BODY).id))
+        robot = np.flatnonzero(coll & (root == m.body(ROBOT_BODY).id))
+
+        def hull_vertices(g):
+            mid = m.geom_dataid[g]
+            a, n = m.mesh_vertadr[mid], m.mesh_vertnum[mid]
+            V = d.geom_xpos[g] + m.mesh_vert[a : a + n] @ d.geom_xmat[g].reshape(3, 3).T
+            return V[ConvexHull(V).vertices] - planner.target_port  # relative coords
+
+        # Chaser with its port at r = 0 (planning attitude); at r it is V + r.
+        d.qpos[:] = planner.to_qpos(np.zeros(3))
+        mujoco.mj_kinematics(m, d)
+        V = np.vstack([hull_vertices(g) for g in robot])
+        self.chaser = V[ConvexHull(V).vertices]  # one convex shape (conservative)
+        self.obstacles = [hull_vertices(g) for g in obstacle]  # ISS at its XML pose
+        # Bounding spheres, for pruning: chaser about a point offset from its port.
+        self.ch_center = self.chaser.mean(axis=0)
+        self.ch_radius = np.linalg.norm(self.chaser - self.ch_center, axis=1).max()
+        self.centers = np.array([o.mean(axis=0) for o in self.obstacles])
+        self.radii = np.array([np.linalg.norm(o - c, axis=1).max()
+                               for o, c in zip(self.obstacles, self.centers)])
+
+    def lower_bound(self, a, b):
+        """Per hull, a lower bound on its gap to the chaser swept from port a to
+        port b (bounding spheres; cheap, never larger than the true gap)."""
+        p0, p1 = a + self.ch_center, b + self.ch_center
+        seg = p1 - p0
+        t = np.clip((self.centers - p0) @ seg / max(seg @ seg, 1e-12), 0.0, 1.0)
+        closest = p0 + t[:, None] * seg
+        return np.linalg.norm(self.centers - closest, axis=1) - self.radii - self.ch_radius
+
+    def _plane(self, obs, chs):
+        """Max-margin plane n.x = c with obstacle vertices obs on the low side and
+        chaser vertices chs on the high side. Returns (unit n, c, margin);
+        margin < 0 means they overlap."""
+        from scipy.optimize import linprog
+
+        # variables [n (3), c, s]: maximise s
+        #   n.o - c      <= 0   for every obstacle vertex o
+        #  -n.v + c + s  <= 0   for every chaser vertex v
+        A = np.vstack([np.hstack([obs, -np.ones((len(obs), 1)), np.zeros((len(obs), 1))]),
+                       np.hstack([-chs, np.ones((len(chs), 2))])])
+        res = linprog([0, 0, 0, 0, -1], A_ub=A, b_ub=np.zeros(len(A)), method="highs",
+                      bounds=[(-1, 1)] * 3 + [(None, None)] * 2)
+        n, c, s = res.x[0:3], res.x[3], res.x[4]
+        scale = np.linalg.norm(n)
+        return n / scale, c / scale, s / scale
+
+    def gap(self, r):
+        """Chaser-to-ISS gap (m) with the port at r: the largest separating margin
+        to the nearest hulls. A lower bound on the true distance, used to confirm
+        points is_free flags (its clearance reading is only good to ~0.1 m)."""
+        r = np.asarray(r, float)
+        lb = self.lower_bound(r, r)
+        near = np.flatnonzero(lb < self.clearance + 5.0)
+        if near.size == 0:
+            return float(lb.min())
+        return min(self._plane(self.obstacles[j], self.chaser + r)[2] for j in near)
+
+    def build(self, nodes, prune=None):
+        """Planes around port positions nodes (K, 3), for the hulls that can be
+        reached from each segment this round. Returns normals (K, J, 3),
+        offsets (K, J), gaps (K, J) and the number of planes (LPs). J = the
+        most planes any node needed; unused slots are padded with
+        0 . r >= -1e9 (always true) and gap = inf."""
+        prune = PRUNE_DIST if prune is None else prune
+        nodes = np.asarray(nodes, float)
+        K = len(nodes)
+        skip_gap = TRUST_RADIUS + self.clearance  # farther than this: unreachable this round
+        planes = []  # per node: list of (n, b, gap)
+        n_lp = 0
+        for k in range(K):
+            a, b = nodes[k], nodes[min(k + 1, K - 1)]
+            # chaser swept along segment k: both ends' vertices (convex hull = sweep)
+            chs = np.vstack([self.chaser + a, self.chaser + b])
+            seg = b - a
+            planes.append([])
+            for j in np.flatnonzero(self.lower_bound(a, b) < prune):
+                # Cheap exact test: plane facing from the hull centre toward the
+                # nearest point of the swept chaser centre. If even this plane
+                # shows a gap > TRUST_RADIUS + clearance, the hull is out of reach
+                # (nodes move <= TRUST_RADIUS per round) and needs no constraint.
+                p0 = a + self.ch_center
+                t = np.clip((self.centers[j] - p0) @ seg / max(seg @ seg, 1e-12), 0.0, 1.0)
+                n = p0 + t * seg - self.centers[j]
+                n /= max(np.linalg.norm(n), 1e-12)
+                if (chs @ n).min() - (self.obstacles[j] @ n).max() > skip_gap:
+                    continue
+                n, c, gap = self._plane(self.obstacles[j], chs)  # close: best plane
+                n_lp += 1
+                # chaser at port r: min_v n.(v + r) >= c + clearance
+                planes[k].append((n, c + self.clearance - (self.chaser @ n).min(), gap))
+        J = max(1, max(len(p) for p in planes))
+        normals = np.zeros((K, J, 3))
+        offsets = np.full((K, J), -1e9)  # padding: 0 . r >= -1e9, always true
+        gaps = np.full((K, J), np.inf)
+        for k, plist in enumerate(planes):
+            for i, (n, off, gap) in enumerate(plist):
+                normals[k, i], offsets[k, i], gaps[k, i] = n, off, gap
+        return normals, offsets, gaps, n_lp
+
+
+class CorridorSolver(DockingSolver):
+    """John's DockingSolver (unchanged: same dynamics, fuel cost, thrust limits,
+    end state) plus the corridor's linear constraints and a trust region. The
+    parent builds its problem in __init__; this adds the plane parameters and
+    constraints to the same CasADi Opti object. Each plane gets a slack (heavily
+    penalised; one per node) so a tight corridor reports "how far off" instead
+    of failing.
+    The trust region keeps every node within TRUST_RADIUS of the reference the
+    corridor was built around (what makes pruning far hulls safe)."""
+
+    SLACK_WEIGHT = 1.0e3  # cost per metre of slack (fuel is ~1 m/s)
+
+    def __init__(self, mass, thrust_max, dock_axis, n_planes, N=40):
+        super().__init__(mass, thrust_max, dock_axis, N=N, cone_deg=None, keep_out=None)
+        o, X, J = self.opti, self.X, n_planes
+        self.n_planes = J
+        self.Pn = [o.parameter(J, 3) for _ in range(N + 1)]  # node k's plane normals
+        self.Pb = [o.parameter(J) for _ in range(N + 1)]  # and offsets
+        self.Ref = o.parameter(3, N + 1)  # positions the corridor was built around
+        self.S = o.variable(2, N)  # slack per node and constraint set, >= 0
+        o.subject_to(ca.vec(self.S) >= 0)
+        box = TRUST_RADIUS / np.sqrt(3)  # per-axis box inside the trust ball
+        for k in range(N):  # X_0 is fixed at x0, so its own planes are not imposed
+            r_next = X[0:3, k + 1]
+            # node k+1 inside its own planes, and inside node k's planes too, so
+            # the whole segment k -> k+1 is inside node k's (convex) region
+            o.subject_to(self.Pn[k + 1] @ r_next >= self.Pb[k + 1] - self.S[0, k])
+            o.subject_to(self.Pn[k] @ r_next >= self.Pb[k] - self.S[1, k])
+            o.subject_to(o.bounded(-box, r_next - self.Ref[:, k + 1], box))
+        o.minimize(self.fuel + self.SLACK_WEIGHT * ca.sum1(ca.vec(self.S)))
+
+    def solve(self, x0, T, r_eci_km, v_eci_km_s, planes, guess=None, shift=0.0, xf=None):
+        """planes = (normals (N+1, J, 3), offsets (N+1, J), reference positions
+        (N+1, 3)) from Corridor.build and the nodes it was built around."""
+        normals, offsets, ref = planes
+        J = normals.shape[1]
+        pad_n = np.zeros((self.n_planes - J, 3))
+        pad_b = np.full(self.n_planes - J, -1e9)
+        for k in range(len(self.Pn)):
+            self.opti.set_value(self.Pn[k], np.vstack([normals[k], pad_n]))
+            self.opti.set_value(self.Pb[k], np.r_[offsets[k], pad_b])
+        self.opti.set_value(self.Ref, np.asarray(ref, float).T)
+        self.opti.set_initial(self.S, 0.0)
+        sol = super().solve(x0, T, r_eci_km, v_eci_km_s, guess=guess, shift=shift, xf=xf)
+        get = self.opti.debug.value
+        sol["max_slack"] = float(np.max(get(self.S)))
+        return sol
+
+
+# --- Flying the plan: tracking controller + headless check --------------------
+
+
+class PlanTracker:
+    """action_fn that flies a plan in the mjorbit simulation (viewer or headless).
+
+    Translation: John's track() from straight_dock_sim.py, i.e. the plan's
+    thrust (feedforward) + PD on the planned position/velocity, computed in the
+    world frame and rotated into the body frame for the body-axis thrusters.
+    Attitude: John's PD from align_approach_sim.py, toward the planning attitude
+    (planner.robot_quat, the docking attitude the corridor assumed).
+    No replanning: the one plan is followed, then the hold point is held.
+
+    The relative state is computed from qpos/qvel on a plain MuJoCo copy of the
+    scene (positions and velocities of the two port sites), so it is current
+    (sensors would lag one physics step) and in world axes like the plan.
+    """
+
+    def __init__(self, planner, plan):
+        self.plan = plan
+        self.q_ref = planner.robot_quat.copy()
+        self.m = mujoco.MjModel.from_xml_path(str(XML_PATH))
+        self.d = mujoco.MjData(self.m)
+        self.rid, self.tid = self.m.site(ROBOT_SITE).id, self.m.site(TARGET_SITE).id
+        self.bid = self.m.body(ROBOT_BODY).id
+        self.dof = int(self.m.jnt_dofadr[self.m.body(ROBOT_BODY).jntadr[0]])
+        self.log = dict(t=[], r=[], v=[], r_ref=[], F=[], att=[])
+
+    def state(self, data):
+        """(x = [r, v] port relative to the ISS port, world-from-body R,
+        attitude error rotation vector, body angular rate)."""
+        m, d = self.m, self.d
+        d.qpos[:] = np.asarray(data.qpos)
+        d.qvel[:] = np.asarray(data.qvel)
+        mujoco.mj_kinematics(m, d)
+        mujoco.mj_comPos(m, d)
+        mujoco.mj_comVel(m, d)
+        vel = np.zeros((2, 6))
+        for i, sid in enumerate((self.rid, self.tid)):  # [angular; linear], world axes
+            mujoco.mj_objectVelocity(m, d, mujoco.mjtObj.mjOBJ_SITE, sid, vel[i], 0)
+        r = d.site_xpos[self.rid] - d.site_xpos[self.tid]
+        v = vel[0, 3:6] - vel[1, 3:6]
+        R = d.xmat[self.bid].reshape(3, 3).copy()
+        e_att = attitude_error(d.xquat[self.bid].copy(), self.q_ref)
+        w_body = d.qvel[self.dof + 3 : self.dof + 6].copy()  # free joint: body frame
+        return np.r_[r, v], R, e_att, w_body
+
+    def __call__(self, data, t):
+        x, R, e_att, w = self.state(data)
+        F = track(self.plan, t, x, mass=MASS)  # world-frame thrust, N
+        F_body = np.clip(R.T @ F, -THRUST_MAX, THRUST_MAX)
+        tau = np.clip(-J @ (ATT_WN**2 * e_att + 2 * ATT_WN * w), -TORQUE_MAX, TORQUE_MAX)
+        lg = self.log
+        lg["t"].append(t)
+        lg["r"].append(x[0:3])
+        lg["v"].append(x[3:6])
+        lg["r_ref"].append([np.interp(t, self.plan["t"], self.plan["x"][:, i]) for i in range(3)])
+        lg["F"].append(F_body)
+        lg["att"].append(np.degrees(np.linalg.norm(e_att)))
+        return np.r_[F_body, tau]
+
+
+def fly_headless(planner, plan, hold_time=FLY_HOLD):
+    """Fly `plan` in the full mjorbit simulation (J2, drag, SRP, magnetic on,
+    as in collision_avoidance.compile_model), then hold the hold point for
+    hold_time s. Checks the ACTUAL chaser pose (its real attitude, not the
+    planning one) against the ISS hulls every COLLISION_EVERY steps."""
+    from collision_avoidance import compile_model
+
+    from mjorbit import OrbitInit, mjo_forward, mjo_step
+
+    r_eci, v_eci = circular_orbit_eci(R_EARTH + 400.0, np.deg2rad(51.6))
+    model = compile_model(SIM_TIMESTEP, XML_PATH)
+    data = model.make_data(orbit=OrbitInit(R_eci=r_eci, V_eci=v_eci))
+    mjo_forward(model, data)
+    tracker = PlanTracker(planner, plan)
+    m, d = planner.m, planner.d  # collision copy: margin = CLEARANCE on every hull
+    T_end = plan["t"][-1] + hold_time
+    gaps, overlap_t, step = [], None, 0
+    tic = time.perf_counter()
+    while data.time < T_end:
+        data.ctrl[:] = tracker(data, data.time)
+        mjo_step(model, data)
+        step += 1
+        if step % COLLISION_EVERY == 0:
+            d.qpos[:] = np.asarray(data.qpos)
+            mujoco.mj_kinematics(m, d)
+            mujoco.mj_collision(m, d)
+            dist = d.contact.dist[: d.ncon]
+            gaps.append((data.time, dist.min() if d.ncon else np.inf))
+            if overlap_t is None and d.ncon and dist.min() < 0:
+                overlap_t = data.time
+    wall = time.perf_counter() - tic
+
+    lg = {k: np.asarray(v) for k, v in tracker.log.items()}
+    err = np.linalg.norm(lg["r"] - lg["r_ref"], axis=1)
+    during = lg["t"] <= plan["t"][-1]
+    g = np.array([x for _, x in gaps])
+    dv = np.abs(lg["F"]).sum() * SIM_TIMESTEP / MASS  # same L1 measure as the solver's fuel
+    sat = np.mean(np.abs(lg["F"]) >= THRUST_MAX - 1e-9)
+    hold = HOLD_DISTANCE * planner.dock_axis
+    print(f"[fly] {data.time:.0f} s simulated in {wall:.1f} s wall; tracking error max "
+          f"{err[during].max():.2f} m (mean {err[during].mean():.2f} m) along the plan")
+    print(f"[fly] at the end: {np.linalg.norm(lg['r'][-1] - hold):.2f} m from the hold point, "
+          f"speed {np.linalg.norm(lg['v'][-1]) * 100:.2f} cm/s, attitude error "
+          f"{lg['att'][-1]:.2f} deg (start {lg['att'][0]:.1f} deg)")
+    print(f"[fly] fuel {dv:.3f} m/s (plan {plan['fuel']:.3f} m/s); thrust saturated "
+          f"{100 * sat:.1f}% of the time")
+    close = np.isfinite(g)
+    print("[fly] actual chaser vs ISS hulls: min gap "
+          + (f"{g[close].min():.2f} m" if close.any() else f"> {CLEARANCE:.0f} m (never within)")
+          + ("; NO overlap" if overlap_t is None else f"; OVERLAP first at t = {overlap_t:.1f} s"))
+    return lg
+
+
 def run_stage(label, fn, *args):
     """Run one pipeline stage; return None (and say why) if it isn't ready yet."""
     try:
@@ -357,29 +673,102 @@ def main() -> None:
                   f"(limit {THRUST_MAX / np.sqrt(3):.0f}), nodes free "
                   f"{sum(planner.is_free(p) for p in guess['x'][:, :3])}/{N_SOLVER + 1}")
 
-            # Step 4: John's DockingSolver, UNCHANGED, configured like his align
-            # phase (no cone, KEEP_OUT sphere around the target port, stop at the
-            # hold point). It knows nothing about the ISS hulls except that one
-            # sphere, so expect the plan to cut through the station.
+            # Step 4: optimise. "Before": John's DockingSolver alone, whose only
+            # obstacle is a keep-out sphere at the port. "After": CorridorSolver,
+            # the same problem plus separating planes to every ISS hull, rebuilt
+            # around each new solution (successive convexification). The ISS is
+            # static, so the solver's frame and the planner's frame are the same.
             r_eci, v_eci = circular_orbit_eci(R_EARTH + 400.0, np.deg2rad(51.6))
-            solver = DockingSolver(MASS, THRUST_MAX / np.sqrt(3), planner.dock_axis,
-                                   N=N_SOLVER, cone_deg=None, keep_out=KEEP_OUT)
-            xf = np.r_[goal, np.zeros(3)]
-            sol = run_stage("DockingSolver", solver.solve, guess["x"][0], T, r_eci, v_eci,
-                            guess, 0.0, xf)
-            if sol is not None:
+            x0, xf = guess["x"][0], np.r_[goal, np.zeros(3)]  # stop at the hold point
+            # Planes keep CLEARANCE + a small buffer, so plans sit strictly inside
+            # the clearance instead of exactly on it (is_free tests dist < CLEARANCE).
+            corridor = Corridor(planner, clearance=CLEARANCE + CORRIDOR_BUFFER)
+            check_gap = Corridor(planner)  # for exact gaps in report()
+            guess_fuel = np.abs(guess["u"]).sum() * (T / N_SOLVER) / MASS
+            print(f"[planner] guess fuel {guess_fuel:.3f} m/s")
+
+            def free(p):
+                """is_free, confirmed with the exact LP gap where it flags a point
+                (its clearance reading is only good to about 0.1 m)."""
+                return planner.is_free(p) or check_gap.gap(p) >= CLEARANCE
+
+            def report(label, sol):
+                """Print a solve; check its nodes and straight segments against
+                the hulls. Returns the number of clear nodes + clear segments."""
                 plan = sol["x"][:, 0:3]
-                nodes_free = sum(planner.is_free(p) for p in plan)
-                edges_free = sum(planner.edge_free(plan[k], plan[k + 1])
+                nodes_free = sum(free(p) for p in plan)
+                edges_free = sum(all(free(p) for p in np.linspace(plan[k], plan[k + 1], 11))
                                  for k in range(N_SOLVER))
-                guess_fuel = np.abs(guess["u"]).sum() * (T / N_SOLVER) / MASS
-                print(f"[planner] IPOPT: {sol['status']}, {sol['iterations']} it, "
-                      f"{sol['solve_time'] * 1e3:.0f} ms, fuel {sol['fuel']:.3f} m/s "
-                      f"(guess {guess_fuel:.3f} m/s)")
-                print(f"[planner] IPOPT plan vs ISS hulls: nodes free {nodes_free}/"
-                      f"{N_SOLVER + 1}, edges free {edges_free}/{N_SOLVER}")
-                viz_data["plan"] = plan
-                viz_data["spheres"] = [(np.zeros(3), KEEP_OUT)]  # the solver's keep-out
+                slack = f", max slack {sol['max_slack']:.1e} m" if "max_slack" in sol else ""
+                print(f"[planner] {label}: {sol['status']}, {sol['iterations']} it, "
+                      f"{sol['solve_time'] * 1e3:.0f} ms, fuel {sol['fuel']:.3f} m/s{slack}; "
+                      f"vs ISS hulls: nodes free {nodes_free}/{N_SOLVER + 1}, "
+                      f"edges free {edges_free}/{N_SOLVER}")
+                return nodes_free + edges_free
+
+            # Before: keep-out sphere only.
+            plain = DockingSolver(MASS, THRUST_MAX / np.sqrt(3), planner.dock_axis,
+                                  N=N_SOLVER, cone_deg=None, keep_out=KEEP_OUT)
+            before = run_stage("DockingSolver", plain.solve, x0, T, r_eci, v_eci, guess, 0.0, xf)
+            if before is not None:
+                report("keep-out sphere only", before)
+                viz_data["plan_nocorr"] = before["x"][:, 0:3]
+                viz_data["spheres"] = [(np.zeros(3), KEEP_OUT)]  # its keep-out
+
+            # After: corridor. Each round builds planes around the latest plan and
+            # re-solves; the trust region limits how far a round can move the plan.
+            # Rounds are still not guaranteed to improve, so keep the best
+            # collision-free round and stop when one fails to improve.
+            print(f"[planner] corridor: {len(corridor.obstacles)} obstacle hulls; planes only "
+                  f"for hulls a node could reach (nodes move <= {TRUST_RADIUS:.0f} m "
+                  f"per round)")
+            solver = None
+            ref, warm, best = guess["x"][:, 0:3], guess, None  # best: (sol, planes)
+            for rnd in range(1, SCP_ROUNDS + 1):
+                tb = time.perf_counter()
+                normals, offsets, gaps, n_lp = corridor.build(ref)
+                tb = time.perf_counter() - tb
+                planes = (normals, offsets, ref)
+                if solver is None or normals.shape[1] > solver.n_planes:
+                    # plane slots per node: room for growth before a rebuild
+                    solver = CorridorSolver(MASS, THRUST_MAX / np.sqrt(3), planner.dock_axis,
+                                            normals.shape[1] + 4, N=N_SOLVER)
+                new = run_stage("CorridorSolver", solver.solve, x0, T, r_eci, v_eci, planes,
+                                warm, 0.0, xf)
+                if new is None:
+                    break
+                print(f"[planner]   corridor round {rnd}: {n_lp} planes over {len(ref)} nodes "
+                      f"(max {normals.shape[1]} per node) built in {tb * 1e3:.0f} ms "
+                      f"(closest segment-hull gap {gaps.min():.2f} m)")
+                n_free = report(f"corridor round {rnd}", new)
+                ok = new["success"] and new["max_slack"] < 1e-6 and n_free == 2 * N_SOLVER + 1
+                improved = best is None or new["fuel"] < best[0]["fuel"] * (1 - 5e-3)
+                if ok and (best is None or new["fuel"] < best[0]["fuel"]):
+                    best = (new, planes)
+                warm, ref = new, new["x"][:, 0:3]
+                if not (ok and improved):
+                    break
+
+            if best is not None:
+                sol, planes = best
+                print(f"[planner]   kept the best round: fuel {sol['fuel']:.3f} m/s")
+                viz_data["plan"] = sol["x"][:, 0:3]
+                viz_data["corridor"] = (sol["x"][:, 0:3], planes[0], planes[1])
+                # Warm vs cold on the same corridor; the solver is set up already,
+                # so these times compare like with like.
+                w = solver.solve(x0, T, r_eci, v_eci, planes, guess=guess, xf=xf)
+                c = solver.solve(x0, T, r_eci, v_eci, planes, guess=None, xf=xf)
+                print(f"[planner]   same corridor: warm start (RRT guess) {w['iterations']} it "
+                      f"{w['solve_time'] * 1e3:.0f} ms, {w['status']}; cold start "
+                      f"(straight line) {c['iterations']} it {c['solve_time'] * 1e3:.0f} ms, "
+                      f"{c['status']}")
+
+                # Step 5: fly the plan in the full simulation with a tracking
+                # controller (headless), and give it to the viewer to fly live.
+                viz_data["flight_plan"] = sol
+                flown = run_stage("fly the plan", fly_headless, planner, sol)
+                if flown is not None:
+                    viz_data["flown"] = flown["r"][::20]  # every 0.2 s
 
     PlannerViz(viz_data, planner).run()
 
@@ -414,6 +803,7 @@ class PlannerViz:
         tree_start=(0, 200, 230), tree_goal=(230, 0, 200), raw_path=(255, 140, 0),
         path=(255, 230, 0), guess=(255, 255, 255), plan=(60, 230, 60),
         spheres=(170, 90, 255), ghost=(140, 200, 255),
+        plan_nocorr=(170, 170, 170), corridor=(120, 255, 200), flown=(40, 110, 255),
     )
 
     def __init__(self, data: dict, planner: PathPlanner | None = None, port: int = 8080):
@@ -476,7 +866,7 @@ class PlannerViz:
         from viewer import MjOrbitViewer
 
         r_eci, v_eci = circular_orbit_eci(R_EARTH + 400.0, np.deg2rad(51.6))
-        model = compile_model(0.01)
+        model = compile_model(0.01, XML_PATH)
         sim = model.make_data(orbit=OrbitInit(R_eci=r_eci, V_eci=v_eci))
         mjo_forward(model, sim)
         viewer = MjOrbitViewer(model, sim, port=port, show_earth=True, show_axes=True,
@@ -495,8 +885,12 @@ class PlannerViz:
         "obstacle_hulls": "Obstacle collision hulls", "robot_hulls": "Chaser collision hulls",
         "markers": "Port, axis, start, hold point", "bounds": "Sampling box (BOUNDS)",
         "trees": "RRT trees", "raw_path": "Raw RRT path", "path": "Shortcut path",
-        "guess": "Timed guess nodes", "plan": "IPOPT plan", "spheres": "Keep-out spheres",
-        "ghost": "Chaser ghost on path",
+        "guess": "Timed guess nodes",
+        "plan_nocorr": "IPOPT plan, keep-out sphere only (before)",
+        "plan": "IPOPT plan with corridor (after)",
+        "corridor": "Corridor walls (closest plane per node)",
+        "flown": "Flown trajectory (headless sim)",
+        "spheres": "Keep-out spheres", "ghost": "Chaser ghost on path",
     }
 
     def _gui(self) -> None:
@@ -511,7 +905,9 @@ class PlannerViz:
             self.slider.on_update(lambda e: self._move_ghost(int(self.slider.value)))
             self.server.gui.add_markdown(
                 "Physics starts **paused** so the drawings match the bodies. "
-                "Changing the scale redraws everything.")
+                "Press **Resume** to fly the plan with the tracking controller "
+                "(the Soyuz should follow the green line, then hold at the hold "
+                "point). Changing the scale redraws everything.")
         threading.Thread(target=self._watch_scale, daemon=True).start()
 
     def _summary(self) -> str:
@@ -621,9 +1017,32 @@ class PlannerViz:
                     f"/planner/tree{i}", segs, c["tree_start" if i == 0 else "tree_goal"],
                     line_width=1.0))
 
-        for key, width in (("raw_path", 2.0), ("path", 4.0), ("plan", 4.0)):
+        for key, width in (("raw_path", 2.0), ("path", 4.0), ("plan", 4.0),
+                           ("plan_nocorr", 2.0), ("flown", 3.0)):
             if data.get(key) is not None:
                 self._polyline(key, key, data[key], c[key], width)
+
+        # Corridor walls: for each node, its closest plane, drawn as a square on
+        # the plane's boundary. The planes limit where the chaser PORT may go, so
+        # the walls sit off the hulls by the chaser's size plus CLEARANCE.
+        if data.get("corridor") is not None:
+            nodes, normals, offsets = data["corridor"]
+            for k, r in enumerate(nodes):
+                room = normals[k] @ r - offsets[k]  # >= 0 inside, per plane
+                j = int(np.argmin(room))
+                if room[j] > 15.0:
+                    continue  # far from every wall here
+                n = normals[k, j]
+                p0 = r - room[j] * n  # the port's limit point on this plane
+                u = np.cross(n, [1.0, 0.0, 0.0] if abs(n[0]) < 0.9 else [0.0, 1.0, 0.0])
+                u /= np.linalg.norm(u)
+                v = np.cross(n, u)
+                quad = np.array([p0 + 4 * (a * u + b * v)
+                                 for a, b in ((-1, -1), (1, -1), (1, 1), (-1, 1))])
+                self._add("corridor", self.server.scene.add_mesh_simple(
+                    f"/planner/corridor/{k}", self._w(self._rel(quad)),
+                    np.array([[0, 1, 2], [0, 2, 3]], dtype=np.uint32),
+                    color=c["corridor"], opacity=0.35, side="double"))
 
         guess = data.get("guess")
         if guess is not None:
@@ -658,8 +1077,15 @@ class PlannerViz:
         self._hull_meshes("ghost", "ghost", hulls, self.COLORS["ghost"], 0.5)
 
     def run(self) -> None:
-        print("Browser: http://localhost:8080  (physics paused; Ctrl+C to stop)")
-        self.viewer.run(duration=None)
+        plan = self.data.get("flight_plan")
+        if plan is None or self.planner is None:
+            print("Browser: http://localhost:8080  (physics paused; Ctrl+C to stop)")
+            self.viewer.run(duration=None)
+            return
+        # Live flight: the same controller as fly_headless, on the viewer's sim.
+        print("Browser: http://localhost:8080  (paused: press Resume to fly the plan; "
+              "Ctrl+C to stop)")
+        self.viewer.run(duration=None, action_fn=PlanTracker(self.planner, plan))
 
 
 if __name__ == "__main__":

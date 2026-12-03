@@ -43,17 +43,18 @@ def circular_orbit_eci(radius_km: float, inclination_rad: float) -> tuple[np.nda
     return r_eci, v_eci
 
 
-def compile_model(mj_timestep: float) -> MjoModel:
+def compile_model(mj_timestep: float, xml_path=XML_PATH) -> MjoModel:
     mjorbit = (
         '<mjorbit use_j2="true" use_drag="true" use_srp="true" '
         'use_magnetic="true">\n  </mjorbit>\n'
     )
-    xml = XML_PATH.read_text().replace("</mujoco>", f"  {mjorbit}</mujoco>")
+    xml_path = Path(xml_path)
+    xml = xml_path.read_text().replace("</mujoco>", f"  {mjorbit}</mujoco>")
     with tempfile.NamedTemporaryFile(
         suffix=".xml",
         mode="w",
         delete=False,
-        dir=XML_PATH.parent,
+        dir=xml_path.parent,
     ) as file:
         file.write(xml)
         configured_path = Path(file.name)
