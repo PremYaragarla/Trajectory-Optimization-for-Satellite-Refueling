@@ -1,9 +1,10 @@
 """Collision-free approach of the Soyuz to a hold point on the ISS docking axis.
 
-    RRT-Connect -> shortcut -> timed warm start -> corridor SCP (IPOPT)
+    FMT* (or RRT-Connect -> shortcut -> timing) warm start -> corridor SCP (IPOPT)
     -> fly the best plan in mjorbit -> browser viewer
 
-    pixi run python examples/docking/rendezvous_planner/run.py [--compare] [--no-viewer]
+    pixi run python examples/docking/rendezvous_planner/run.py \
+        [--planner rrt] [--compare] [--no-viewer]
 
 --compare also solves the keep-out-sphere baseline and times warm vs cold starts.
 """
@@ -13,8 +14,18 @@ import time
 
 import numpy as np
 from collision import CollisionChecker
-from config import CLEARANCE, CORRIDOR_BUFFER, HOLD_DISTANCE, KEEP_OUT, N_NODES, SCP_ROUNDS, SEED
+from config import (
+    CLEARANCE,
+    CORRIDOR_BUFFER,
+    HOLD_DISTANCE,
+    KEEP_OUT,
+    MAX_NODE_DT,
+    N_NODES,
+    SCP_ROUNDS,
+    SEED,
+)
 from corridor import Corridor
+from fmt import FastTree, warm_start
 from rrt import rrt_connect, shortcut, time_parameterize
 from solver import TrajectorySolver
 from tracking import fly, reference_orbit
@@ -28,6 +39,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--compare", action="store_true", help="baseline + warm/cold timing")
     ap.add_argument("--no-viewer", action="store_true")
+    ap.add_argument("--planner", choices=("fmt", "rrt"), default="fmt", help="warm start")
     args = ap.parse_args()
 
     checker = CollisionChecker()
@@ -35,13 +47,30 @@ def main():
     start, goal = checker.start, HOLD_DISTANCE * checker.dock_axis
     out = {}
 
-    # 1. Geometric path and warm start.
-    raw, out["trees"] = rrt_connect(start, goal, checker.is_free, checker.edge_free, rng)
-    path = shortcut(raw, checker.edge_free, rng)
-    T, guess = time_parameterize(path, N_NODES)
-    out.update(raw_path=raw, path=path)
-    print(f"[plan] RRT path {length(raw):.0f} m -> shortcut {length(path):.0f} m "
-          f"(straight line {np.linalg.norm(goal - start):.0f} m), T = {T:.0f} s")
+    r_eci, v_eci = reference_orbit()
+
+    # 1. Warm start: FMT* (flyable coast arcs, low fuel) or RRT (geometric, then timed).
+    tic = time.perf_counter()
+    if args.planner == "fmt":
+        ft = FastTree(checker, r_eci, v_eci)
+        tree = ft.plan(start, goal, seed=SEED)
+        N = max(N_NODES, int(np.ceil(tree["duration"] / MAX_NODE_DT)))
+        T, guess = warm_start(ft, tree, N)
+        out.update(trees=[(tree["X"][:, 0:3], tree["parent"])],
+                   raw_path=tree["X"][tree["path"], 0:3], path=ft.trajectory(tree)[1][:, 0:3])
+        print(f"[plan] FMT* {len(tree['X'])} nodes, {len(tree['path']) - 1} hops, "
+              f"{length(out['path']):.0f} m, impulsive fuel {tree['fuel']:.3f} m/s, "
+              f"j_max {tree['j_max']:.2f} m/s, T = {T:.0f} s, N = {N}, {tree['plan_time']:.2f} s")
+    else:
+        raw, out["trees"] = rrt_connect(start, goal, checker.is_free, checker.edge_free, rng)
+        path = shortcut(raw, checker.edge_free, rng)
+        T, guess = time_parameterize(path, N_NODES)
+        N = max(N_NODES, int(np.ceil(T / MAX_NODE_DT)))
+        T, guess = time_parameterize(path, N)
+        out.update(raw_path=raw, path=path)
+        print(f"[plan] RRT path {length(raw):.0f} m -> shortcut {length(path):.0f} m "
+              f"(straight line {np.linalg.norm(goal - start):.0f} m), T = {T:.0f} s, "
+              f"{time.perf_counter() - tic:.2f} s")
 
     # 2. Verification: nodes and 11 points per segment at least CLEARANCE from the ISS
     # (is_free, confirmed by the exact LP gap where it flags a point).
@@ -54,18 +83,17 @@ def main():
         r = sol["x"][:, 0:3]
         nodes = sum(free(p) for p in r)
         edges = sum(all(free(p) for p in np.linspace(r[k], r[k + 1], 11))
-                    for k in range(N_NODES))
+                    for k in range(N))
         print(f"[plan] {label}: {sol['status']}, {sol['iterations']} it, "
               f"{sol['solve_time'] * 1e3:.0f} ms, fuel {sol['fuel']:.3f} m/s, slack "
-              f"{sol['max_slack']:.1e} m; free nodes {nodes}/{N_NODES + 1}, "
-              f"edges {edges}/{N_NODES}")
-        return nodes + edges == 2 * N_NODES + 1
+              f"{sol['max_slack']:.1e} m; free nodes {nodes}/{N + 1}, "
+              f"edges {edges}/{N}")
+        return nodes + edges == 2 * N + 1
 
-    r_eci, v_eci = reference_orbit()
     x0, xf = guess["x"][0], np.r_[goal, np.zeros(3)]  # end at rest at the hold point
 
     if args.compare:  # baseline: same solver, only a keep-out sphere at the port
-        base = TrajectorySolver(keep_out=KEEP_OUT).solve(x0, xf, T, r_eci, v_eci, guess=guess)
+        base = TrajectorySolver(keep_out=KEEP_OUT, N=N).solve(x0, xf, T, r_eci, v_eci, guess=guess)
         report("baseline (keep-out sphere)", base)
         out["baseline"] = base["x"][:, 0:3]
 
@@ -80,7 +108,7 @@ def main():
               f"{time.perf_counter() - tic:.1f} s (closest hull margin {closest:.2f} m)")
         planes = (normals, offsets, ref)
         if solver is None or normals.shape[1] > solver.n_planes:
-            solver = TrajectorySolver(n_planes=normals.shape[1] + 4)  # room to grow
+            solver = TrajectorySolver(n_planes=normals.shape[1] + 4, N=N)  # room to grow
         sol = solver.solve(x0, xf, T, r_eci, v_eci, planes=planes, guess=warm)
         ok = report(f"round {rnd}", sol) and sol["success"] and sol["max_slack"] < 1e-6
         improved = best is None or sol["fuel"] < best[0]["fuel"] * (1 - 5e-3)
@@ -96,7 +124,7 @@ def main():
     out.update(plan=plan["x"][:, 0:3], corridor=(plan["x"][:, 0:3], planes[0], planes[1]),
                flight_plan=plan)
 
-    if args.compare:  # same final corridor, RRT warm start vs straight-line cold start
+    if args.compare:  # same final corridor, warm start vs straight-line cold start
         w = solver.solve(x0, xf, T, r_eci, v_eci, planes=planes, guess=guess)
         c = solver.solve(x0, xf, T, r_eci, v_eci, planes=planes, guess=None)
         print(f"[plan] warm start {w['iterations']} it {w['solve_time'] * 1e3:.0f} ms; "

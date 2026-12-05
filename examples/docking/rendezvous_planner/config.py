@@ -27,12 +27,21 @@ CLEARANCE = 2.0  # m, required chaser-ISS gap
 MAX_ITERS = 5000
 SEED = 0
 
-# Warm start (trapezoidal speed profile along the path)
+# FMT* warm start (fmt.py, the default planner; --planner rrt for RRT-Connect)
+FMT_SAMPLES = 400  # Halton samples over position and velocity
+FMT_J_MAX = 0.3  # m/s, neighbour threshold (two-impulse delta-v); widened if stuck
+FMT_V_MAX = 0.4  # m/s, sampled velocity range per axis (0.2 doubles T; 1.0 costs fuel and clearance)
+FMT_DURATIONS = (30.0, 60.0, 90.0, 120.0, 180.0, 240.0)  # s, coast durations tried
+FMT_EDGE_DT = 1.0  # s between collision checks along a coast arc
+FMT_PAD = 30.0  # m, sampling box margin around start, goal and the obstacle
+
+# RRT warm start (trapezoidal speed profile along the path)
 V_MAX = 0.5  # m/s
 A_MAX = 0.5 * THRUST_MAX / MASS  # m/s^2, half the authority
 
 # Trajectory optimisation
-N_NODES = 40  # shooting intervals
+N_NODES = 40  # shooting intervals (at least)
+MAX_NODE_DT = 24.0  # s, more intervals for long plans (edges are only checked as straight lines)
 KEEP_OUT = 20.0  # m, keep-out sphere of the baseline solve (--compare)
 SCP_ROUNDS = 4  # corridor rounds
 CORRIDOR_BUFFER = 0.1  # m, extra clearance in the corridor planes
