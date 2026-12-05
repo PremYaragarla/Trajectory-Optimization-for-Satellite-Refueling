@@ -26,6 +26,9 @@ from viewer import MjOrbitViewer
 
 # iss_explicit.xml plus relative-motion sensors used by the cost.
 XML_PATH = Path(__file__).with_name("collision_avoidance.xml")
+# Collision checks only: same bodies and joints (same qpos layout) as XML_PATH, but
+# the ISS is the 97 CoACD convex pieces, not one hull per material-split mesh.
+COLLISION_XML = Path(__file__).parent / "rendezvous_planner" / "scene.xml"
 
 DURATION = 200.0  # s, simulation duration
 SIM_TIMESTEP = 0.01  # s, physics step of the simulated plant
@@ -158,7 +161,7 @@ class MppiCemSolver:
 
         # Obstacle = the ISS itself; only ISS <-> Soyuz geom pairs are tested.
         self.collision_model, self.collision_data = make_collision_model(
-            XML_PATH, "iss_main", "soyuz")
+            COLLISION_XML, "iss_main", "soyuz")
 
         self.viz = {}  # visualization only: filled by trajectory_rollout / solve_mppi
 
