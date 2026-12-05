@@ -33,7 +33,9 @@ COLLISION_XML = Path(__file__).parent / "rendezvous_planner" / "scene.xml"
 DURATION = 200.0  # s, simulation duration
 SIM_TIMESTEP = 0.01  # s, physics step of the simulated plant
 PLAN_TIMESTEP = 0.1  # s, coarser physics step for MPPI rollouts (must divide dt)
-GOAL_DISTANCE = 3.0  # m, hold point along the ISS port's -x (approach) axis
+GOAL_DISTANCE = 15.0  # m, hold point along the ISS port's -x (approach) axis (stage 1)
+CLEARANCE = 10.0  # m, a sample closer than this to the ISS hulls counts as colliding
+ISS_TUMBLE_DEG_S = (0.05, 0.10, 0.15)  # ISS initial angular velocity, body frame (deg/s)
 SHOW_HORIZON = True  # draw the MPPI plan and the best sampled rollouts
 HORIZON_SAMPLES = 16  # lowest-cost sampled rollouts to draw
 
@@ -67,10 +69,11 @@ def compile_model(mj_timestep: float, xml_path=XML_PATH) -> MjoModel:
         configured_path.unlink(missing_ok=True)
 
 
-def make_collision_model(xml_path, obstacle_body: str, robot_body: str):
+def make_collision_model(xml_path, obstacle_body: str, robot_body: str, margin: float = 0.0):
     """Plain MuJoCo copy of a scene with contacts on, filtered so only geom pairs
     between the obstacle and robot bodies (and their children) are tested.
-    Returns (MjModel, MjData) for hulls_overlap."""
+    With margin > 0, pairs closer than margin are reported too (contact.dist =
+    the gap). Returns (MjModel, MjData) for hulls_overlap."""
     m = mujoco.MjModel.from_xml_path(str(xml_path))
     d = mujoco.MjData(m)
     m.opt.disableflags &= ~int(mujoco.mjtDisableBit.mjDSBL_CONTACT)
@@ -84,22 +87,26 @@ def make_collision_model(xml_path, obstacle_body: str, robot_body: str):
     m.geom_conaffinity[:] = 0
     m.geom_contype[obstacle], m.geom_conaffinity[obstacle] = 1, 2
     m.geom_contype[robot], m.geom_conaffinity[robot] = 2, 1
+    m.geom_margin[obstacle | robot] = margin
     return m, d
 
 
-def hulls_overlap(m, d, qpos) -> bool:
-    """True if the robot's convex hulls overlap the obstacle's at this qpos."""
+def hulls_overlap(m, d, qpos, clearance: float = 0.0) -> bool:
+    """True if the robot's convex hulls are closer than `clearance` to the
+    obstacle's at this qpos (0: overlapping). The collision model needs
+    margin >= clearance (make_collision_model)."""
     d.qpos[:] = qpos
     mujoco.mj_kinematics(m, d)
     mujoco.mj_collision(m, d)
-    return bool((d.contact.dist[: d.ncon] < 0.0).any())
+    return bool((d.contact.dist[: d.ncon] < clearance).any())
 
 
 class MppiCemSolver:
     """references/mppi_cem.py's MPPI/CEM solver, rolled out through mjorbit.
 
     State (12): Soyuz port relative to the ISS port
-        [position (3), attitude error (3), velocity (3), angular rate (3)]
+        [position (3), attitude error (3), velocity (3), angular rate (3)],
+        all relative to the (possibly tumbling) ISS port frame
     Control (6): [thrust x, y, z (N), wheel torque x, y, z (N*m)], body frame.
     """
 
@@ -120,6 +127,7 @@ class MppiCemSolver:
         Qf=np.diag([1000.0] * 3 + [3.0e4] * 3 + [4.0e4] * 3 + [4.0e5] * 3),
         R=np.diag([1.5e-8] * 3 + [1.0e-7] * 3),
         w_collision=1.0e9,
+        clearance=CLEARANCE,
     ):
         state_dim = 12
         control_dim = 6
@@ -147,6 +155,7 @@ class MppiCemSolver:
         self.kappa = kappa
         self.sigma = np.asarray(sigma, dtype=float)
         self.w_collision = w_collision
+        self.clearance = clearance
 
         # Where the state lives in sensordata (sensors are defined in the XML).
         def sensor(name):
@@ -161,7 +170,7 @@ class MppiCemSolver:
 
         # Obstacle = the ISS itself; only ISS <-> Soyuz geom pairs are tested.
         self.collision_model, self.collision_data = make_collision_model(
-            COLLISION_XML, "iss_main", "soyuz")
+            COLLISION_XML, "iss_main", "soyuz", margin=clearance)
 
         self.viz = {}  # visualization only: filled by trajectory_rollout / solve_mppi
 
@@ -206,8 +215,9 @@ class MppiCemSolver:
         return x, qpos
 
     def obstacle_cost(self, qpos):
-        """w_collision if the Soyuz hull overlaps the ISS at this qpos, else 0."""
-        return self.w_collision * hulls_overlap(self.collision_model, self.collision_data, qpos)
+        """w_collision if the Soyuz hulls are within `clearance` of the ISS at this qpos."""
+        return self.w_collision * hulls_overlap(
+            self.collision_model, self.collision_data, qpos, self.clearance)
 
     def cost(self, states, controls, qpos):
         """Cost for states (T+1, 12), controls (T, 6) and qpos (T+1, nq)."""
@@ -273,7 +283,7 @@ class HorizonViz:
 
     def clearance(self, qpos) -> str:
         if self.solver.obstacle_cost(qpos) > 0.0:
-            return "**clearance** = OVERLAPPING"
+            return f"**clearance** < {self.solver.clearance:g} m (inside the margin)"
         m, d = self.solver.collision_model, self.solver.collision_data
         # mj_geomDistance can report false negatives on these meshes; the
         # collision pass above already ruled out an overlap, so clamp at 0.
@@ -325,15 +335,24 @@ class HorizonViz:
 # -----------------------------------------------------------------------------
 
 
+def set_tumble(model, data, rate_deg_s=ISS_TUMBLE_DEG_S) -> None:
+    """Spin the ISS: free-joint angular velocity (body frame), then forward."""
+    jid = mujoco.MjModel.from_xml_path(str(XML_PATH)).joint("iss_free").id  # same joint order
+    dof = int(model.jnt_dofadr[jid])
+    data.qvel[dof + 3 : dof + 6] = np.deg2rad(rate_deg_s)
+    mjo_forward(model, data)
+
+
 def main() -> None:
     r_eci, v_eci = circular_orbit_eci(R_EARTH + 400.0, np.deg2rad(51.6))
     orbit = OrbitInit(R_eci=r_eci, V_eci=v_eci)
 
     model = compile_model(SIM_TIMESTEP)
     data = model.make_data(orbit=orbit)
-    mjo_forward(model, data)
+    set_tumble(model, data)  # the rollouts start from this state, so they predict it
 
-    # Goal: Soyuz port GOAL_DISTANCE out from the ISS port, ports aligned, at rest.
+    # Goal, in the (tumbling) ISS port frame: Soyuz port GOAL_DISTANCE out on the
+    # docking axis, ports aligned, at rest relative to the port.
     x_goal = np.zeros(12)
     x_goal[0] = -GOAL_DISTANCE
     # The solver uses a coarse-timestep copy of the model; states load into it directly.
@@ -376,7 +395,8 @@ def main() -> None:
     print("=" * 60)
     print(f"Model:   {XML_PATH.name}, {model.nu} actuators")
     print(f"MPPI:    {solver.num_samples} samples, {solver.T * solver.dt:g} s horizon")
-    print(f"Goal:    {GOAL_DISTANCE:g} m from the ISS port")
+    print(f"Goal:    {GOAL_DISTANCE:g} m from the ISS port, {CLEARANCE:g} m hull clearance")
+    print(f"ISS:     tumbling at {np.linalg.norm(ISS_TUMBLE_DEG_S):.2f} deg/s")
     print("Browser: http://localhost:8080  (Ctrl+C to stop)")
     print("=" * 60)
 

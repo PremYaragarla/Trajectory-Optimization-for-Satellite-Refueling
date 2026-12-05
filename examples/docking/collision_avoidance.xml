@@ -132,11 +132,13 @@
     <framepos name="soyuz_port_rel" objtype="site" objname="soyuz_dock_site"
               reftype="site" refname="iss_dock_site"/>
     <!-- Added for collision_avoidance.py: Soyuz port attitude/velocity relative
-         to the ISS port, and the Soyuz angular rate. -->
+         to the ISS port, and the Soyuz angular rate relative to the ISS port
+         (zero when it turns with a tumbling ISS). -->
     <framequat name="soyuz_port_relquat" objtype="site" objname="soyuz_dock_site"
                reftype="site" refname="iss_dock_site"/>
     <framelinvel name="soyuz_port_relvel" objtype="site" objname="soyuz_dock_site"
                  reftype="site" refname="iss_dock_site"/>
-    <frameangvel name="soyuz_rate" objtype="site" objname="soyuz_dock_site"/>
+    <frameangvel name="soyuz_rate" objtype="site" objname="soyuz_dock_site"
+                 reftype="site" refname="iss_dock_site"/>
   </sensor>
 </mujoco>
