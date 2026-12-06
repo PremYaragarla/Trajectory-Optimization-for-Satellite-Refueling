@@ -33,7 +33,8 @@ Open the printed URL (normally **http://localhost:8080**; from WSL,
 `explorer.exe http://localhost:8080`).
 
 The work lives in [`examples/Project/`](examples/Project/) (see its
-[README](examples/Project/README.md)). The scenes reuse the upstream ISS and
+[README](examples/Project/README.md); the full write-up with results is
+[PIPELINE.md](examples/Project/PIPELINE.md)). The scenes reuse the upstream ISS and
 Soyuz meshes in `examples/docking/assets/`.
 
 | Path | What it does |

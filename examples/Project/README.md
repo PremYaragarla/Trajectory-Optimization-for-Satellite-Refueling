@@ -1,7 +1,8 @@
 # Project: Soyuz rendezvous and docking with a rotating target
 
 Everything here is this fork's own work; the rest of `examples/` is upstream
-mjorbit. The scenes use the upstream ISS and Soyuz meshes in
+mjorbit. [PIPELINE.md](PIPELINE.md) explains all of it: the dynamics, each
+method, the results and the recommended next step. The scenes use the upstream ISS and Soyuz meshes in
 `../docking/assets/`. Run from the repository root.
 
 ```bash
