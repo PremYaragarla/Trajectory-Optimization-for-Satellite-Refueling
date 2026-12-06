@@ -3,10 +3,12 @@
 Based on John Nitsos's DockingSolver (../straight_dock_solver.py), with the
 safe-corridor constraints built in.
 
-State   x = [r, v]: chaser port relative to the target port, world axes, m, m/s.
-Control u: thrust, N, world axes, piecewise constant per interval.
-Dynamics (Clohessy-Wiltshire in non-rotating axes, RK4 per interval):
-    r'' = n^2 (3 rhat rhat^T - I) r + u / m,   rhat(t) = reference radial direction
+State   x = [r, v]: chaser port relative to the target port, in the target frame F
+        (turns with the target, = world axes at t = 0; see target.py), m, m/s.
+Control u: thrust, N, F axes, piecewise constant per interval.
+Dynamics (Clohessy-Wiltshire seen from the rotating target, RK4 per interval):
+    r'' = M_k (r + c) + W_k r' + u / m,   M = G_F - [w]^2 - [w'],  W = -2 [w]
+    with c the target port relative to the target CoM (TargetMotion.matrices).
 Cost    fuel = dt * sum |u_i| / m (delta-v, m/s), exact via u = Up - Um, Up, Um >= 0,
         + SLACK_WEIGHT * total corridor slack.
 Limits  |u_i| <= THRUST_MAX / sqrt(3) per world axis (<= THRUST_MAX per body
@@ -37,6 +39,31 @@ def radial_directions(r_eci_km, v_eci_km_s, times):
     return n, np.cos(n * times) * e_r + np.sin(n * times) * e_t
 
 
+DENSE_STEP = 0.5  # s, spacing of the dense reference
+
+
+def dense(t, x, u, M, W, c):
+    """Integrate each interval from its node with that interval's thrust and model
+    (RK4, DENSE_STEP); returns (t_fine, x_fine)."""
+    ts, xs = [t[0]], [x[0]]
+    for k in range(len(u)):
+        n = max(1, int(np.ceil((t[k + 1] - t[k]) / DENSE_STEP)))
+        h, s = (t[k + 1] - t[k]) / n, x[k].copy()
+
+        def f(s, k=k):
+            return np.r_[s[3:6], M[k] @ (s[0:3] + c) + W[k] @ s[3:6] + u[k] / MASS]
+
+        for i in range(n):
+            k1 = f(s)
+            k2 = f(s + h / 2 * k1)
+            k3 = f(s + h / 2 * k2)
+            k4 = f(s + h * k3)
+            s = s + h / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
+            ts.append(t[k] + (i + 1) * h)
+            xs.append(s)
+    return np.array(ts), np.array(xs)
+
+
 class TrajectorySolver:
     def __init__(self, n_planes=0, keep_out=None, N=N_NODES):
         self.N, self.n_planes = N, n_planes
@@ -46,18 +73,20 @@ class TrajectorySolver:
         Up, Um = opti.variable(3, N), opti.variable(3, N)
         U = Up - Um
         x0, xf, dt = opti.parameter(6), opti.parameter(6), opti.parameter()
-        G = [opti.parameter(3, 3) for _ in range(N)]  # gravity gradient per interval
+        M = [opti.parameter(3, 3) for _ in range(N)]  # per interval, see the docstring
+        W = [opti.parameter(3, 3) for _ in range(N)]
+        c = opti.parameter(3)
 
-        def f(x, u, Gk):
-            return ca.vertcat(x[3:6], Gk @ x[0:3] + u / MASS)
+        def f(x, u, k):
+            return ca.vertcat(x[3:6], M[k] @ (x[0:3] + c) + W[k] @ x[3:6] + u / MASS)
 
         opti.subject_to(X[:, 0] == x0)
         for k in range(N):
             xk, uk = X[:, k], U[:, k]
-            k1 = f(xk, uk, G[k])
-            k2 = f(xk + dt / 2 * k1, uk, G[k])
-            k3 = f(xk + dt / 2 * k2, uk, G[k])
-            k4 = f(xk + dt * k3, uk, G[k])
+            k1 = f(xk, uk, k)
+            k2 = f(xk + dt / 2 * k1, uk, k)
+            k3 = f(xk + dt / 2 * k2, uk, k)
+            k4 = f(xk + dt * k3, uk, k)
             opti.subject_to(X[:, k + 1] == xk + dt / 6 * (k1 + 2 * k2 + 2 * k3 + k4))
         opti.subject_to(opti.bounded(0, ca.vec(Up), fmax))
         opti.subject_to(opti.bounded(0, ca.vec(Um), fmax))
@@ -89,19 +118,23 @@ class TrajectorySolver:
         opti.solver("ipopt", {"ipopt.print_level": 0, "print_time": False,
                               "ipopt.tol": 1e-8, "ipopt.mu_strategy": "adaptive"})
         self.opti, self.X, self.Up, self.Um = opti, X, Up, Um
-        self.x0, self.xf, self.dt, self.G = x0, xf, dt, G
+        self.x0, self.xf, self.dt, self.M, self.W, self.c = x0, xf, dt, M, W, c
 
-    def solve(self, x0, xf, T, r_eci_km, v_eci_km_s, planes=None, guess=None):
-        """Plan from x0 to xf over T s. planes = (normals (N+1, J, 3),
+    def solve(self, x0, xf, T, r_eci_km, v_eci_km_s, motion, planes=None, guess=None):
+        """Plan from x0 to xf over T s; motion: TargetMotion. planes = (normals (N+1, J, 3),
         offsets (N+1, J), reference positions (N+1, 3)) when n_planes > 0.
         guess = dict(t, x, u) warm start (None: straight line, zero thrust).
-        Returns dict(t, x, u, fuel, success, status, iterations, solve_time, max_slack)."""
+        Returns dict(t, x, u, fuel, success, status, iterations, solve_time, max_slack,
+        t_fine, x_fine); x_fine is the plan integrated with its own dynamics every
+        DENSE_STEP s, the reference the tracker follows between nodes."""
         N, o = self.N, self.opti
         dt = T / N
         t = dt * np.arange(N + 1)
-        n, rhat = radial_directions(r_eci_km, v_eci_km_s, t[:-1] + dt / 2)
+        Mk, Wk = motion.matrices(t[:-1] + dt / 2, r_eci_km, v_eci_km_s)
         for k in range(N):
-            o.set_value(self.G[k], n**2 * (3 * np.outer(rhat[k], rhat[k]) - np.eye(3)))
+            o.set_value(self.M[k], Mk[k])
+            o.set_value(self.W[k], Wk[k])
+        o.set_value(self.c, motion.c)
         o.set_value(self.x0, x0)
         o.set_value(self.xf, xf)
         o.set_value(self.dt, dt)
@@ -136,8 +169,10 @@ class TrajectorySolver:
         except RuntimeError:
             get, ok = o.debug.value, False
         stats = o.stats()
+        x, u = np.asarray(get(self.X)).T, np.asarray(get(self.Up - self.Um)).T
+        t_fine, x_fine = dense(t, x, u, Mk, Wk, motion.c)
         return dict(
-            t=t, x=np.asarray(get(self.X)).T, u=np.asarray(get(self.Up - self.Um)).T,
+            t=t, x=x, u=u, t_fine=t_fine, x_fine=x_fine,
             fuel=float(get(self.fuel)), success=ok, status=stats["return_status"],
             iterations=stats["iter_count"], solve_time=time.perf_counter() - tic,
             max_slack=float(np.max(get(self.S))) if self.n_planes else 0.0,

@@ -44,9 +44,12 @@ class CollisionChecker:
         self.m, self.d = make_collision_model()
         m, d = self.m, self.d
         self.clearance = clearance
-        # A margin makes mj_collision report every pair closer than `clearance`,
-        # with contact.dist = the real gap (negative if overlapping).
-        m.geom_margin[(m.geom_contype | m.geom_conaffinity) > 0] = clearance
+        # mj_collision finds overlaps reliably, but with a margin it misses many
+        # pairs that are closer than a large clearance, so the gaps come from
+        # mj_geomDistance on every pair whose bounding spheres are within reach.
+        self.pa = np.repeat(np.flatnonzero(m.geom_contype == 1), np.sum(m.geom_contype == 2))
+        self.pb = np.tile(np.flatnonzero(m.geom_contype == 2), np.sum(m.geom_contype == 1))
+        self.reach = m.geom_rbound[self.pa] + m.geom_rbound[self.pb] + clearance
 
         mujoco.mj_kinematics(m, d)
         self.q_ref = d.qpos.copy()  # XML pose (the target stays here)
@@ -76,12 +79,20 @@ class CollisionChecker:
         return q
 
     def min_gap(self, qpos):
-        """Smallest chaser-obstacle gap at qpos (inf if none within the margin)."""
-        self.d.qpos[:] = qpos
-        mujoco.mj_kinematics(self.m, self.d)
-        mujoco.mj_collision(self.m, self.d)
-        dist = self.d.contact.dist[: self.d.ncon]
-        return float(dist.min()) if self.d.ncon else np.inf
+        """Smallest chaser-obstacle hull gap at qpos (negative: overlapping), or
+        inf if every pair is at least `clearance` apart."""
+        m, d = self.m, self.d
+        d.qpos[:] = qpos
+        mujoco.mj_kinematics(m, d)
+        mujoco.mj_collision(m, d)
+        if d.ncon and d.contact.dist[: d.ncon].min() < 0:
+            return float(d.contact.dist[: d.ncon].min())
+        near = np.flatnonzero(
+            np.linalg.norm(d.geom_xpos[self.pa] - d.geom_xpos[self.pb], axis=1) < self.reach)
+        gaps = [mujoco.mj_geomDistance(m, d, self.pa[k], self.pb[k], self.clearance, None)
+                for k in near]
+        gap = min(gaps, default=np.inf)
+        return float(gap) if gap < self.clearance else np.inf
 
     def is_free(self, r) -> bool:
         return self.min_gap(self.to_qpos(r)) >= self.clearance

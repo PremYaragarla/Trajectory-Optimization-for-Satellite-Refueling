@@ -1,5 +1,11 @@
 """Fly the Soyuz to a hold point off the ISS docking port with MPPI, avoiding collisions.
 
+Stage 1 of docking. MPPI plans only the translation (world-frame thrust) and
+keeps the Soyuz port outside a keep-out sphere around the ISS; a PD on the
+reaction wheels holds the Soyuz attitude on the ISS port's (turning with the
+tumbling ISS). The hold point is where the sphere meets the docking axis; near
+it, a station-keeping PD (HoldPD) takes over the translation from MPPI.
+
 Run from the repository root, then open http://localhost:8080
 (from WSL: explorer.exe http://localhost:8080):
 
@@ -30,12 +36,15 @@ XML_PATH = Path(__file__).with_name("collision_avoidance.xml")
 # the ISS is the 97 CoACD convex pieces, not one hull per material-split mesh.
 COLLISION_XML = Path(__file__).parent / "rendezvous_planner" / "scene.xml"
 
-DURATION = 200.0  # s, simulation duration
+DURATION = 300.0  # s, simulation duration
 SIM_TIMESTEP = 0.01  # s, physics step of the simulated plant
 PLAN_TIMESTEP = 0.1  # s, coarser physics step for MPPI rollouts (must divide dt)
-GOAL_DISTANCE = 15.0  # m, hold point along the ISS port's -x (approach) axis (stage 1)
-CLEARANCE = 10.0  # m, a sample closer than this to the ISS hulls counts as colliding
-ISS_TUMBLE_DEG_S = (0.05, 0.10, 0.15)  # ISS initial angular velocity, body frame (deg/s)
+CLEARANCE = 10.0  # m, minimum hull-to-hull gap the keep-out sphere guarantees
+ATT_WN = 0.1  # rad/s, attitude PD natural frequency (critically damped)
+HOLD_WN = 0.2  # rad/s, station-keeping PD natural frequency (critically damped)
+HOLD_CAPTURE = (5.0, 0.2)  # (m, m/s): MPPI hands over to the hold PD inside this
+HOLD_RELEASE = 15.0  # m: and takes back over if the hold error grows past this
+ISS_TUMBLE_DEG_S = (0.10, 0.20, 0.30)  # ISS initial angular velocity, body frame (deg/s)
 SHOW_HORIZON = True  # draw the MPPI plan and the best sampled rollouts
 HORIZON_SAMPLES = 16  # lowest-cost sampled rollouts to draw
 
@@ -104,10 +113,15 @@ def hulls_overlap(m, d, qpos, clearance: float = 0.0) -> bool:
 class MppiCemSolver:
     """references/mppi_cem.py's MPPI/CEM solver, rolled out through mjorbit.
 
-    State (12): Soyuz port relative to the ISS port
-        [position (3), attitude error (3), velocity (3), angular rate (3)],
-        all relative to the (possibly tumbling) ISS port frame
-    Control (6): [thrust x, y, z (N), wheel torque x, y, z (N*m)], body frame.
+    State (6): Soyuz port relative to the ISS port, in the (possibly tumbling)
+        ISS port frame: [position (3), velocity (3)].
+    Control (3): thrust x, y, z (N), world axes. The attitude is not MPPI's: the
+        rollouts apply zero wheel torque, and since the thrust is in world axes
+        and acts at the Soyuz CoM (= its port), the port's motion does not
+        depend on the attitude, so the rollouts are exact for translation.
+    Keep-out: w_keep_out * depth^2 for every rollout step (every
+    model.opt.timestep) that the Soyuz port is `depth` inside the sphere of
+    radius keep_out_radius around the ISS CoM.
     """
 
     def __init__(
@@ -115,23 +129,19 @@ class MppiCemSolver:
         model: MjoModel,
         workspace,
         x_goal,
+        keep_out_radius,
         dt=1.0,
         T=90,
         num_samples=32,
         num_iter=4,
         kappa=50.0,
-        sigma=(100.0, 100.0, 100.0, 40.0, 40.0, 40.0),
+        sigma=(100.0, 100.0, 100.0),
         thrust_lim=(-400.0, 400.0),  # ctrlrange in the XML
-        torque_lim=(-150.0, 150.0),
-        Q=np.diag([1.0] * 3 + [50.0] * 3 + [150.0] * 3 + [3000.0] * 3),
-        Qf=np.diag([1000.0] * 3 + [3.0e4] * 3 + [4.0e4] * 3 + [4.0e5] * 3),
-        R=np.diag([1.5e-8] * 3 + [1.0e-7] * 3),
-        w_collision=1.0e9,
-        clearance=CLEARANCE,
+        Q=np.diag([1.0] * 3 + [150.0] * 3),
+        Qf=np.diag([1000.0] * 3 + [4.0e4] * 3),
+        R=np.diag([1.5e-8] * 3),
+        w_keep_out=1.0e7,
     ):
-        state_dim = 12
-        control_dim = 6
-
         # mjorbit replaces dynamics_step: `model` is the plant, `workspace` is
         # scratch MjoData for rollouts. Each control is held for dt seconds,
         # i.e. `substeps` physics steps.
@@ -140,9 +150,8 @@ class MppiCemSolver:
         self.substeps = round(dt / model.opt.timestep)
 
         self.x_goal = np.asarray(x_goal, dtype=float)
-        self.control_limits = np.array([thrust_lim] * 3 + [torque_lim] * 3, dtype=float)
-        self.state_dim = state_dim
-        self.control_dim = control_dim
+        self.control_limits = np.array([thrust_lim] * 3, dtype=float)
+        self.state_dim, self.control_dim = 6, 3
 
         self.Q = np.asarray(Q)
         self.Qf = np.asarray(Qf)
@@ -154,8 +163,8 @@ class MppiCemSolver:
         self.num_iter = num_iter
         self.kappa = kappa
         self.sigma = np.asarray(sigma, dtype=float)
-        self.w_collision = w_collision
-        self.clearance = clearance
+        self.keep_out_radius = keep_out_radius
+        self.w_keep_out = w_keep_out
 
         # Where the state lives in sensordata (sensors are defined in the XML).
         def sensor(name):
@@ -163,30 +172,26 @@ class MppiCemSolver:
             return slice(int(s.adr), int(s.adr) + int(s.dim))
 
         self.rel_pos = sensor("soyuz_port_rel")
-        self.rel_quat = sensor("soyuz_port_relquat")
         self.rel_vel = sensor("soyuz_port_relvel")
-        self.rate = sensor("soyuz_rate")
-        self.port_pos = sensor("soyuz_port_pos")  # world frame, for visualization
-
-        # Obstacle = the ISS itself; only ISS <-> Soyuz geom pairs are tested.
-        self.collision_model, self.collision_data = make_collision_model(
-            COLLISION_XML, "iss_main", "soyuz", margin=clearance)
+        self.port_pos = sensor("soyuz_port_pos")  # world
+        self.iss_com = sensor("iss_com_pos")  # world
 
         self.viz = {}  # visualization only: filled by trajectory_rollout / solve_mppi
 
     def trajectory_rollout(self, x0, controls):
-        """Roll out controls (N, T, 6); return states (N, T+1, 12) and qpos (N, T+1, nq).
-
-        x0 is a packed mjorbit state from mjo_get_state.
-        """
+        """Roll out thrust (N, T, 3); return states (N, T+1, 6) and the keep-out
+        depth (N, T * substeps) at every physics step. x0: packed mjorbit state."""
         n = controls.shape[0]
-        states, sensors = rollout(
+        ctrl = np.concatenate([controls, np.zeros_like(controls)], axis=-1)  # no torque
+        _, sensors = rollout(
             self.model,
             self.workspace,
             x0,
-            np.repeat(controls, self.substeps, axis=1),  # zero-order hold
+            np.repeat(ctrl, self.substeps, axis=1),  # zero-order hold
             nthread=os.cpu_count(),
         )
+        gap = np.linalg.norm(sensors[..., self.port_pos] - sensors[..., self.iss_com], axis=-1)
+        depth = np.maximum(self.keep_out_radius - gap, 0.0)
         # Keep the end of each control interval, and prepend x0 (rollout
         # returns post-step values only).
         end = slice(self.substeps - 1, None, self.substeps)
@@ -194,58 +199,36 @@ class MppiCemSolver:
         mjo_forward(self.model, self.workspace)
         sensors0 = np.broadcast_to(self.workspace.sensordata, (n, 1, sensors.shape[-1]))
         sensors = np.concatenate([sensors0, sensors[:, end]], axis=1)
-        nq = self.model.nq
-        qpos0 = np.broadcast_to(x0[1 : 1 + nq], (n, 1, nq))
-        qpos = np.concatenate([qpos0, states[:, end, 1 : 1 + nq]], axis=1)
-
-        q = sensors[..., self.rel_quat]  # conj(q_iss_port) * q_soyuz_port
-        # Rotation vector (angle * axis, |.| = angle in rad, 0..pi). q and -q are
-        # the same rotation, so use |w|. Unlike 2*sin(angle/2), its squared cost
-        # keeps pulling back near 180 deg instead of flattening out.
-        v = np.where(q[..., :1] < 0.0, -1.0, 1.0) * q[..., 1:]
-        sin_half = np.linalg.norm(v, axis=-1, keepdims=True)
-        angle = 2.0 * np.arctan2(sin_half, np.abs(q[..., :1]))
-        attitude = v * angle / np.maximum(sin_half, 1e-12)
-        position = sensors[..., self.rel_pos]
-        velocity = sensors[..., self.rel_vel]
-        rate = sensors[..., self.rate]
-        x = np.concatenate([position, attitude, velocity, rate], axis=-1)
+        x = np.concatenate([sensors[..., self.rel_pos], sensors[..., self.rel_vel]], axis=-1)
 
         self.viz["port_pos"] = sensors[..., self.port_pos]  # visualization only
-        return x, qpos
+        return x, depth
 
-    def obstacle_cost(self, qpos):
-        """w_collision if the Soyuz hulls are within `clearance` of the ISS at this qpos."""
-        return self.w_collision * hulls_overlap(
-            self.collision_model, self.collision_data, qpos, self.clearance)
-
-    def cost(self, states, controls, qpos):
-        """Cost for states (T+1, 12), controls (T, 6) and qpos (T+1, nq)."""
+    def cost(self, states, controls, depth):
+        """Costs (N,) for states (N, T+1, 6), controls (N, T, 3), depth (N, steps)."""
         dx = states - self.x_goal
-        J = (
-            dx[-1] @ self.Qf @ dx[-1]
-            + np.einsum("ti,ij,tj->", dx[:-1], self.Q, dx[:-1])
-            + np.einsum("ti,ij,tj->", controls, self.R, controls)
+        return (
+            np.einsum("ni,ij,nj->n", dx[:, -1], self.Qf, dx[:, -1])
+            + np.einsum("nti,ij,ntj->n", dx[:, :-1], self.Q, dx[:, :-1])
+            + np.einsum("nti,ij,ntj->n", controls, self.R, controls)
+            + self.w_keep_out * np.sum(depth**2, axis=1)
         )
-        obs = sum(self.obstacle_cost(q) for q in qpos)
-        return J + obs
 
     def solve_mppi(self, x0, rng, controls=None):
-        """MPPI; returns (states, controls). `controls` (T, 6) warm-starts the mean."""
-        sigma = self.sigma
-
+        """MPPI; returns (states, controls). `controls` (T, 3) warm-starts the mean."""
         if controls is None:
             controls = np.zeros((self.T, self.control_dim))
-        for k in range(self.num_iter):
+        for _ in range(self.num_iter):
             eps = rng.standard_normal((self.num_samples, self.T, self.control_dim))
-            U_samples = np.clip(controls + sigma * eps,
+            U_samples = np.clip(controls + self.sigma * eps,
                                 self.control_limits[:, 0], self.control_limits[:, 1])
-            samples, qpos = self.trajectory_rollout(x0, U_samples)
-            costs = np.array([self.cost(*s) for s in zip(samples, U_samples, qpos)])
-            self.viz.update(samples=self.viz["port_pos"], costs=costs)  # visualization only
+            samples, depth = self.trajectory_rollout(x0, U_samples)
+            costs = self.cost(samples, U_samples, depth)
+            # visualization only
+            self.viz.update(samples=self.viz["port_pos"], costs=costs,
+                            inside=int((depth.max(axis=1) > 0).sum()))
 
             w = softmax(-costs / self.kappa)
-
             controls = np.sum(w[:, None, None] * U_samples, axis=0)
 
         states = self.trajectory_rollout(x0, controls[None])[0][0]
@@ -254,15 +237,122 @@ class MppiCemSolver:
         return states, controls
 
 
+class AttitudePD:
+    """Wheel torque that holds the Soyuz port frame on the ISS port frame (the
+    docked attitude) and turns it at the ISS's rate. Port frames = body frames
+    here (the port sites have no rotation), so the errors are body-frame:
+    tau = -J (wn^2 e + 2 wn w_rel) + w x J w."""
+
+    def __init__(self, model: MjoModel, wn=ATT_WN, torque_lim=150.0):
+        m = mujoco.MjModel.from_xml_path(str(XML_PATH))  # same layout, for the names
+        b = m.body("soyuz").id
+        self.J = m.body_inertia[b].copy()  # principal = body axes (no iquat)
+        self.dof = int(model.jnt_dofadr[m.body_jntadr[b]])
+        self.wn, self.lim = wn, torque_lim
+
+        def sensor(name):
+            s = model.sensor(name)
+            return slice(int(s.adr), int(s.adr) + int(s.dim))
+
+        self.rel_quat, self.rel_rate = sensor("soyuz_port_relquat"), sensor("soyuz_rate")
+
+    def __call__(self, data) -> np.ndarray:
+        q = np.asarray(data.sensordata[self.rel_quat])  # Soyuz port in the ISS port frame
+        e = np.zeros(3)
+        mujoco.mju_quat2Vel(e, q if q[0] >= 0 else -q, 1.0)  # rotation vector, same in both
+        R = np.zeros(9)
+        mujoco.mju_quat2Mat(R, q)
+        w_rel = R.reshape(3, 3).T @ np.asarray(data.sensordata[self.rel_rate])  # body frame
+        w = np.asarray(data.qvel[self.dof + 3 : self.dof + 6])
+        tau = -self.J * (self.wn**2 * e + 2 * self.wn * w_rel) + np.cross(w, self.J * w)
+        return np.clip(tau, -self.lim, self.lim)
+
+
+class HoldPD:
+    """World-frame thrust that keeps the Soyuz port at rest at a point fixed in
+    the (tumbling) ISS port frame. PD on the position and velocity error seen in
+    the ISS port frame, plus the feedforward that holds a point still there:
+    the inertial acceleration of that point, w' x rho + w x (w x rho), minus the
+    gravity gradient G rho the Soyuz already gets (rho: point relative to the ISS
+    CoM, world axes)."""
+
+    def __init__(self, model: MjoModel, goal, wn=HOLD_WN, thrust_lim=400.0):
+        m = mujoco.MjModel.from_xml_path(str(XML_PATH))  # same layout, for the names
+        iss = m.body("iss_main").id
+        self.mass = float(m.body_subtreemass[m.body("soyuz").id])
+        self.J = m.body_inertia[iss].copy()  # ISS principal = body axes (no iquat)
+        self.dof = int(model.jnt_dofadr[m.body_jntadr[iss]])
+        self.goal, self.wn, self.lim = np.asarray(goal, float), wn, thrust_lim
+
+        def sensor(name):
+            s = model.sensor(name)
+            return slice(int(s.adr), int(s.adr) + int(s.dim))
+
+        self.rel_pos, self.rel_vel = sensor("soyuz_port_rel"), sensor("soyuz_port_relvel")
+        self.port_pos, self.port_quat = sensor("iss_port_pos"), sensor("iss_port_quat")
+        self.com = sensor("iss_com_pos")
+
+    def error(self, data):
+        """Position error (m) and speed (m/s) relative to the hold point, port frame."""
+        sd = np.asarray(data.sensordata)
+        return np.linalg.norm(sd[self.rel_pos] - self.goal), np.linalg.norm(sd[self.rel_vel])
+
+    def __call__(self, data) -> np.ndarray:
+        sd = np.asarray(data.sensordata)
+        R = np.zeros(9)
+        mujoco.mju_quat2Mat(R, sd[self.port_quat])
+        R = R.reshape(3, 3)  # world-from-ISS port (= ISS body axes)
+        e_p = self.goal - sd[self.rel_pos]
+        e_v = -sd[self.rel_vel]  # at rest in the port frame
+        F = R @ (self.mass * (self.wn**2 * e_p + 2 * self.wn * e_v))
+
+        w_b = np.asarray(data.qvel[self.dof + 3 : self.dof + 6])  # ISS rate, body frame
+        w = R @ w_b
+        wd = R @ (-np.cross(w_b, self.J * w_b) / self.J)  # torque-free Euler
+        rho = sd[self.port_pos] + R @ self.goal - sd[self.com]
+        r_eci = np.asarray(data.orbit.R_eci, float)
+        rhat, n2 = r_eci / np.linalg.norm(r_eci), GM_EARTH / np.linalg.norm(r_eci) ** 3
+        G = n2 * (3 * np.outer(rhat, rhat) - np.eye(3))
+        a = np.cross(wd, rho) + np.cross(w, np.cross(w, rho)) - G @ rho
+        return np.clip(F + self.mass * a, -self.lim, self.lim)
+
+
+def keep_out_sphere(clearance=CLEARANCE):
+    """(radius, hold distance): the keep-out sphere around the ISS CoM for the
+    Soyuz port, = ISS hull radius + Soyuz hull reach from its port + clearance
+    (outside it every hull pair is >= clearance apart), and how far out on the
+    docking axis it reaches past the ISS port (the hold point)."""
+    m, d = make_collision_model(COLLISION_XML, "iss_main", "soyuz")
+    mujoco.mj_kinematics(m, d)
+
+    def verts(g):
+        mid = m.geom_dataid[g]
+        v = m.mesh_vert[m.mesh_vertadr[mid] : m.mesh_vertadr[mid] + m.mesh_vertnum[mid]]
+        return v @ d.geom_xmat[g].reshape(3, 3).T + d.geom_xpos[g]
+
+    com = d.xipos[m.body("iss_main").id]
+    port = d.site_xpos[m.site("iss_dock_site").id]
+    soyuz_port = d.site_xpos[m.site("soyuz_dock_site").id]
+    r_iss = max(np.linalg.norm(verts(g) - com, axis=1).max()
+                for g in np.flatnonzero(m.geom_contype == 1))
+    r_soyuz = max(np.linalg.norm(verts(g) - soyuz_port, axis=1).max()
+                  for g in np.flatnonzero(m.geom_contype == 2))
+    radius = r_iss + r_soyuz + clearance
+    return radius, radius - np.linalg.norm(port - com)  # docking axis passes the CoM
+
+
 # --- Visualization only (not part of the controller) -------------------------
 
 
 class HorizonViz:
-    """Draws the MPPI plan, the lowest-cost sampled rollouts, and a clearance readout.
+    """Draws the MPPI plan, the lowest-cost sampled rollouts, the keep-out
+    sphere, and a readout.
 
     * the plan (rollout of the weighted-mean controls): thick yellow line + end marker
     * the num_samples cheapest samples: thin lines, green (cheapest) to red
-    * a sidebar readout: hull clearance and how many samples hit the ISS
+    * the keep-out sphere around the ISS CoM (wireframe)
+    * a sidebar readout: Soyuz port distance outside the sphere, attitude error,
+      and how many samples entered the sphere
 
     Paths are the Soyuz docking port in the MuJoCo world frame, drawn on the
     viewer's own viser scene with the same transform and scale as the bodies.
@@ -274,21 +364,7 @@ class HorizonViz:
         self.solver = solver
         self.num_samples = num_samples
         self._handles: dict[str, object] = {}
-        self.readout = self.server.gui.add_markdown("**clearance** = – m")
-        # Every ISS-geom x Soyuz-geom pair, for the distance readout.
-        m = solver.collision_model
-        a = np.flatnonzero(m.geom_contype == 1).tolist()
-        b = np.flatnonzero(m.geom_contype == 2).tolist()
-        self.pairs = [(i, j) for i in a for j in b]
-
-    def clearance(self, qpos) -> str:
-        if self.solver.obstacle_cost(qpos) > 0.0:
-            return f"**clearance** < {self.solver.clearance:g} m (inside the margin)"
-        m, d = self.solver.collision_model, self.solver.collision_data
-        # mj_geomDistance can report false negatives on these meshes; the
-        # collision pass above already ruled out an overlap, so clamp at 0.
-        dist = min(mujoco.mj_geomDistance(m, d, i, j, 1e3, None) for i, j in self.pairs)
-        return f"**clearance** = {max(dist, 0.0):.3f} m"
+        self.readout = self.server.gui.add_markdown("**outside sphere** = – m")
 
     def _to_render(self, pts: np.ndarray) -> np.ndarray:
         # Same world -> scene mapping the viewer uses for bodies and trails.
@@ -305,19 +381,38 @@ class HorizonViz:
             old.remove()
         self._handles[name] = factory()
 
-    def update(self, qpos) -> None:
-        viz = self.solver.viz
+    def update(self, data, mode="approach") -> None:
+        s, viz = self.solver, self.solver.viz
         costs = viz["costs"]
-        hits = int((costs >= self.solver.w_collision).sum())
+        sd = np.asarray(data.sensordata)
+        gap = np.linalg.norm(sd[s.port_pos] - sd[s.iss_com]) - s.keep_out_radius
+        a = int(s.model.sensor("soyuz_port_relquat").adr)
+        q = sd[a : a + 4]
+        att = np.degrees(2 * np.arccos(min(1.0, abs(q[0]))))
         self.readout.content = (
-            f"{self.clearance(qpos)}  \n**colliding samples** = {hits}/{costs.size}"
+            f"**mode** = {mode}  \n"
+            f"**outside sphere** = {gap:.2f} m  \n**attitude error** = {att:.2f} deg  \n"
+            + (f"**hold error** = {np.linalg.norm(sd[s.rel_pos] - s.x_goal[:3]):.3f} m"
+               if mode == "hold" else
+               f"**samples entering sphere** = {viz['inside']}/{costs.size}")
         )
 
+        scale = self.viewer._local_scene_scale
+        com = self._to_render(sd[s.iss_com][None])[0]
+        self._set("sphere", lambda: self.server.scene.add_icosphere(
+            "/local_scene/mppi/keep_out", radius=s.keep_out_radius * scale,
+            color=(230, 80, 80), wireframe=True, opacity=0.25, position=tuple(com)))
+        if mode == "hold":  # no MPPI plan to draw
+            for name in ("plan", "end", "samples"):
+                old = self._handles.pop(name, None)
+                if old is not None:
+                    old.remove()
+            return
         plan = self._to_render(np.asarray(viz["plan"]))
         self._set("plan", lambda: self.server.scene.add_spline_catmull_rom(
             "/local_scene/mppi/plan", points=plan, line_width=4.0, color=(255, 200, 0)))
         self._set("end", lambda: self.server.scene.add_icosphere(
-            "/local_scene/mppi/end", radius=0.3 * self.viewer._local_scene_scale,
+            "/local_scene/mppi/end", radius=0.3 * scale,
             color=(255, 200, 0), position=tuple(plan[-1])))
 
         k = min(self.num_samples, costs.size)
@@ -343,6 +438,48 @@ def set_tumble(model, data, rate_deg_s=ISS_TUMBLE_DEG_S) -> None:
     mjo_forward(model, data)
 
 
+def make_controller(model, data, orbit):
+    """(solver, action_fn). Translation: MPPI thrust re-planned every solver.dt
+    seconds, warm-started from the previous plan shifted by one interval, until
+    the Soyuz is inside HOLD_CAPTURE of the hold point; then the hold PD (every
+    physics step), back to MPPI past HOLD_RELEASE. Attitude: PD every step."""
+    radius, hold = keep_out_sphere()
+    # Goal, in the (tumbling) ISS port frame: Soyuz port at the hold point, at rest.
+    x_goal = np.zeros(6)
+    x_goal[0] = -hold
+    # The solver uses a coarse-timestep copy of the model; states load into it directly.
+    plan_model = compile_model(PLAN_TIMESTEP)
+    solver = MppiCemSolver(plan_model, plan_model.make_data(orbit=orbit), x_goal, radius)
+    attitude = AttitudePD(model)
+    hold_pd = HoldPD(model, x_goal[0:3])
+    rng = np.random.default_rng(0)
+    plan = {"time": -np.inf, "controls": None, "mode": "approach"}
+
+    def action_fn(data, sim_time: float) -> np.ndarray:
+        if sim_time < plan["time"]:  # viewer reset: start from scratch
+            plan.update(time=-np.inf, controls=None, mode="approach")
+        dist, speed = hold_pd.error(data)
+        if plan["mode"] == "approach" and dist < HOLD_CAPTURE[0] and speed < HOLD_CAPTURE[1]:
+            plan["mode"] = "hold"
+        elif plan["mode"] == "hold" and dist > HOLD_RELEASE:
+            plan.update(mode="approach", controls=None, time=-np.inf)
+        if plan["mode"] == "hold":
+            if sim_time - plan["time"] >= solver.dt - 1e-9:  # readout once a second
+                plan["time"], plan["new"] = sim_time, True
+            return np.r_[hold_pd(data), attitude(data)]
+        if sim_time - plan["time"] >= solver.dt - 1e-9:
+            warm_start = None
+            if plan["controls"] is not None:
+                warm_start = np.vstack([plan["controls"][1:], np.zeros((1, solver.control_dim))])
+            _, plan["controls"] = solver.solve_mppi(mjo_get_state(model, data), rng, warm_start)
+            plan["time"] = sim_time
+            plan["new"] = True
+        return np.r_[plan["controls"][0], attitude(data)]
+
+    action_fn.plan = plan
+    return solver, action_fn
+
+
 def main() -> None:
     r_eci, v_eci = circular_orbit_eci(R_EARTH + 400.0, np.deg2rad(51.6))
     orbit = OrbitInit(R_eci=r_eci, V_eci=v_eci)
@@ -350,14 +487,7 @@ def main() -> None:
     model = compile_model(SIM_TIMESTEP)
     data = model.make_data(orbit=orbit)
     set_tumble(model, data)  # the rollouts start from this state, so they predict it
-
-    # Goal, in the (tumbling) ISS port frame: Soyuz port GOAL_DISTANCE out on the
-    # docking axis, ports aligned, at rest relative to the port.
-    x_goal = np.zeros(12)
-    x_goal[0] = -GOAL_DISTANCE
-    # The solver uses a coarse-timestep copy of the model; states load into it directly.
-    plan_model = compile_model(PLAN_TIMESTEP)
-    solver = MppiCemSolver(plan_model, plan_model.make_data(orbit=orbit), x_goal)
+    solver, control = make_controller(model, data, orbit)
 
     viewer = MjOrbitViewer(
         model,
@@ -372,30 +502,20 @@ def main() -> None:
     viewer.set_local_scene_scale(250.0)
     horizon = HorizonViz(viewer, solver, HORIZON_SAMPLES) if SHOW_HORIZON else None
 
-    # Receding horizon: re-solve every solver.dt seconds, warm-started from the
-    # previous plan shifted by one interval, and apply its first control.
-    rng = np.random.default_rng(0)
-    plan = {"time": -np.inf, "controls": None}
-
     def action_fn(data, sim_time: float) -> np.ndarray:
-        if sim_time < plan["time"]:  # viewer reset: start from scratch
-            plan["time"], plan["controls"] = -np.inf, None
-        if sim_time - plan["time"] >= solver.dt - 1e-9:
-            warm_start = None
-            if plan["controls"] is not None:
-                warm_start = np.vstack([plan["controls"][1:], np.zeros((1, solver.control_dim))])
-            _, plan["controls"] = solver.solve_mppi(mjo_get_state(model, data), rng, warm_start)
-            plan["time"] = sim_time
-            if horizon is not None:
-                horizon.update(data.qpos)
-        return plan["controls"][0]
+        ctrl = control(data, sim_time)
+        if horizon is not None and control.plan.pop("new", False):
+            horizon.update(data, control.plan["mode"])
+        return ctrl
 
     print("=" * 60)
-    print("Soyuz -> ISS hold point, MPPI with collision avoidance")
+    print("Soyuz -> ISS hold point: MPPI translation, keep-out sphere, PD attitude")
     print("=" * 60)
     print(f"Model:   {XML_PATH.name}, {model.nu} actuators")
     print(f"MPPI:    {solver.num_samples} samples, {solver.T * solver.dt:g} s horizon")
-    print(f"Goal:    {GOAL_DISTANCE:g} m from the ISS port, {CLEARANCE:g} m hull clearance")
+    print(f"Sphere:  {solver.keep_out_radius:.1f} m around the ISS CoM "
+          f"({CLEARANCE:g} m hull clearance)")
+    print(f"Goal:    {-solver.x_goal[0]:.1f} m out on the docking axis (sphere edge)")
     print(f"ISS:     tumbling at {np.linalg.norm(ISS_TUMBLE_DEG_S):.2f} deg/s")
     print("Browser: http://localhost:8080  (Ctrl+C to stop)")
     print("=" * 60)

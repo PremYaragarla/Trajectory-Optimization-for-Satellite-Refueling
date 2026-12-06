@@ -27,6 +27,9 @@
   </asset>
 
   <worldbody>
+    <!-- Fixed world reference for the thrusters (refsite): their force is in
+         world axes, so MPPI's rollouts do not depend on the Soyuz attitude. -->
+    <site name="world_ref" pos="0 0 0" size="0.01"/>
     <!-- ===================== ISS (target) ===================== -->
     <body name="iss_main" pos="0 0 0" quat="0.7071 0 0 -0.7071">
       <freejoint name="iss_free"/>
@@ -107,12 +110,14 @@
        (i.e. reaction wheels) at +/-150 N*m so the model is fully actuated in
        rotation without per-thruster bookkeeping. -->
   <actuator>
-    <!-- Translation thrusters (body-frame force) -->
-    <motor name="thrust_x" site="soyuz_com" gear="1 0 0 0 0 0"
+    <!-- Translation thrust in WORLD axes (refsite = world_ref), applied at the
+         Soyuz CoM. collision_avoidance.py keeps the attitude matched with a PD,
+         so this stands in for the body thrusters at that attitude. -->
+    <motor name="thrust_x" site="soyuz_com" refsite="world_ref" gear="1 0 0 0 0 0"
            ctrlrange="-400 400" ctrllimited="true"/>
-    <motor name="thrust_y" site="soyuz_com" gear="0 1 0 0 0 0"
+    <motor name="thrust_y" site="soyuz_com" refsite="world_ref" gear="0 1 0 0 0 0"
            ctrlrange="-400 400" ctrllimited="true"/>
-    <motor name="thrust_z" site="soyuz_com" gear="0 0 1 0 0 0"
+    <motor name="thrust_z" site="soyuz_com" refsite="world_ref" gear="0 0 1 0 0 0"
            ctrlrange="-400 400" ctrllimited="true"/>
 
     <!-- Reaction wheels (body-frame torque) -->
@@ -125,6 +130,7 @@
   </actuator>
 
   <sensor>
+    <framepos name="iss_com_pos" objtype="body" objname="iss_main"/>
     <framepos name="iss_port_pos" objtype="site" objname="iss_dock_site"/>
     <framequat name="iss_port_quat" objtype="site" objname="iss_dock_site"/>
     <framepos name="soyuz_port_pos" objtype="site" objname="soyuz_dock_site"/>

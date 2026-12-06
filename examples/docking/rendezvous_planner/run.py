@@ -28,6 +28,7 @@ from corridor import Corridor
 from fmt import FastTree, warm_start
 from rrt import rrt_connect, shortcut, time_parameterize
 from solver import TrajectorySolver
+from target import TargetMotion
 from tracking import fly, reference_orbit
 
 
@@ -48,12 +49,17 @@ def main():
     out = {}
 
     r_eci, v_eci = reference_orbit()
+    motion = TargetMotion(checker, r_eci, v_eci)  # target spin; everything below is in its frame F
+    x_start = np.r_[start, motion.rest_velocity(start)]  # chaser at rest in the world
+    print(f"[plan] target spin {np.degrees(np.linalg.norm(motion.w0)):.2f} deg/s; "
+          f"start speed in the target frame {np.linalg.norm(x_start[3:6]):.2f} m/s")
+    out["motion"] = motion
 
     # 1. Warm start: FMT* (flyable coast arcs, low fuel) or RRT (geometric, then timed).
     tic = time.perf_counter()
     if args.planner == "fmt":
-        ft = FastTree(checker, r_eci, v_eci)
-        tree = ft.plan(start, goal, seed=SEED)
+        ft = FastTree(checker, motion, r_eci, v_eci)
+        tree = ft.plan(x_start, goal, seed=SEED)
         N = max(N_NODES, int(np.ceil(tree["duration"] / MAX_NODE_DT)))
         T, guess = warm_start(ft, tree, N)
         out.update(trees=[(tree["X"][:, 0:3], tree["parent"])],
@@ -90,10 +96,11 @@ def main():
               f"edges {edges}/{N}")
         return nodes + edges == 2 * N + 1
 
-    x0, xf = guess["x"][0], np.r_[goal, np.zeros(3)]  # end at rest at the hold point
+    x0, xf = x_start, np.r_[goal, np.zeros(3)]  # end at rest (in F) at the hold point
 
     if args.compare:  # baseline: same solver, only a keep-out sphere at the port
-        base = TrajectorySolver(keep_out=KEEP_OUT, N=N).solve(x0, xf, T, r_eci, v_eci, guess=guess)
+        base = TrajectorySolver(keep_out=KEEP_OUT, N=N).solve(
+            x0, xf, T, r_eci, v_eci, motion, guess=guess)
         report("baseline (keep-out sphere)", base)
         out["baseline"] = base["x"][:, 0:3]
 
@@ -109,7 +116,7 @@ def main():
         planes = (normals, offsets, ref)
         if solver is None or normals.shape[1] > solver.n_planes:
             solver = TrajectorySolver(n_planes=normals.shape[1] + 4, N=N)  # room to grow
-        sol = solver.solve(x0, xf, T, r_eci, v_eci, planes=planes, guess=warm)
+        sol = solver.solve(x0, xf, T, r_eci, v_eci, motion, planes=planes, guess=warm)
         ok = report(f"round {rnd}", sol) and sol["success"] and sol["max_slack"] < 1e-6
         improved = best is None or sol["fuel"] < best[0]["fuel"] * (1 - 5e-3)
         if ok and (best is None or sol["fuel"] < best[0]["fuel"]):
@@ -125,13 +132,13 @@ def main():
                flight_plan=plan)
 
     if args.compare:  # same final corridor, warm start vs straight-line cold start
-        w = solver.solve(x0, xf, T, r_eci, v_eci, planes=planes, guess=guess)
-        c = solver.solve(x0, xf, T, r_eci, v_eci, planes=planes, guess=None)
+        w = solver.solve(x0, xf, T, r_eci, v_eci, motion, planes=planes, guess=guess)
+        c = solver.solve(x0, xf, T, r_eci, v_eci, motion, planes=planes, guess=None)
         print(f"[plan] warm start {w['iterations']} it {w['solve_time'] * 1e3:.0f} ms; "
               f"cold start {c['iterations']} it {c['solve_time'] * 1e3:.0f} ms ({c['status']})")
 
     # 4. Fly it in the full simulation (J2, drag, SRP, magnetic).
-    out["flown"] = fly(checker, plan)["r"][::20]
+    out["flown"] = fly(checker, plan, motion)["r"][::20]
 
     if not args.no_viewer:
         from viz import PlannerViz

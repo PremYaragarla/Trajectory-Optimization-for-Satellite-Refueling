@@ -11,6 +11,11 @@ ROBOT_BODY = "soyuz"  # top-level body that moves (the chaser)
 TARGET_SITE = "iss_dock_site"  # docking-port frames; docking axis = -x of the target site
 ROBOT_SITE = "soyuz_dock_site"
 ORBIT_ALT_KM, ORBIT_INC_DEG = 400.0, 51.6  # circular reference orbit the ISS sits on
+# Target's initial angular velocity, in its body frame (deg/s). The docking axis
+# is body -x through the CoM, so spin about x is the easy case (the chaser only
+# rolls) and spin about y or z moves the port on a circle. Off a principal axis
+# the target tumbles; the planner predicts that torque-free (target.py).
+TARGET_SPIN_DEG_S = (0.0, 0.0, 0.2)
 
 # Chaser (as in scene.xml)
 MASS = 7000.0  # kg

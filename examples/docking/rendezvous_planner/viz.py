@@ -44,6 +44,9 @@ class PlannerViz:
         self.viewer._pause_btn.label = "Resume"
         self.server = self.viewer.server
         self.handles, self.visible, self.ghost_k = {}, {}, 0
+        # Every drawing is in the target frame F (= world at t = 0) under this node;
+        # while flying it is turned with the target, about its CoM.
+        self.frame = self.server.scene.add_frame("/planner", show_axes=False)
         with self.server.gui.add_folder("Planner"):
             for key, (label, _, on) in LAYERS.items():
                 self.visible[key] = on
@@ -191,5 +194,22 @@ class PlannerViz:
         plan = self.out.get("flight_plan")
         print("Browser: http://localhost:8080  (paused"
               + ("; press Resume to fly the plan" if plan else "") + "; Ctrl+C to stop)")
-        action = PlanTracker(plan, self.checker.robot_quat) if plan else None
+        if not plan:
+            self.viewer.run(duration=None)
+            return
+        tracker = PlanTracker(plan, self.checker, self.out["motion"])
+        last = [-np.inf]
+
+        def action(data, t):
+            ctrl = tracker(data, t)
+            if abs(t - last[0]) < 0.1:  # turn the drawings 10x per simulated second
+                return ctrl
+            last[0] = t
+            R, s = tracker.R_rel, self.viewer._local_scene_scale
+            q = np.zeros(4)
+            mujoco.mju_mat2Quat(q, R.ravel())
+            self.frame.wxyz = tuple(q)
+            self.frame.position = tuple(s * (tracker.com - R @ tracker.com0))
+            return ctrl
+
         self.viewer.run(duration=None, action_fn=action)
