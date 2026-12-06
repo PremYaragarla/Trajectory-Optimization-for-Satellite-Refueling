@@ -19,6 +19,8 @@ planned state. Run from the repository root:
 
     pixi run python examples/docking/soyuz_roll_dock.py                    # summary
     pixi run python examples/docking/soyuz_roll_dock.py --start 60 -70 10  # other spawn
+    pixi run python examples/docking/soyuz_roll_dock.py --plot     # + soyuz_roll_dock.png
+    pixi run python examples/docking/soyuz_roll_dock.py --viewer   # 3D, http://localhost:8080
 """
 
 from __future__ import annotations
@@ -190,14 +192,21 @@ class Mission:
         return np.r_[np.clip(Rc.T @ F, -THRUST_MAX, THRUST_MAX), np.clip(tau, -TORQUE_MAX, TORQUE_MAX)]
 
 
-def run(ms):
-    """Fly the mission in mjorbit; returns the fuel used (delta-v, m/s)."""
+def run(ms, log=None):
+    """Fly the mission in mjorbit; returns the fuel used (delta-v, m/s).
+    If log is a dict, it is filled every 1 s for plot()."""
     fuel, t_stop = 0.0, ms.T1 + FINAL_TIME + 300.0
     while ms.data.time < t_stop:
         ctrl = ms(ms.data.time)
         ms.data.ctrl[:] = ctrl
         mjo_step(ms.model, ms.data)
         fuel += np.abs(ctrl[:3]).sum() * SIM_DT / MASS
+        if log is not None and round(ms.data.time / SIM_DT) % 100 == 0:
+            L = ms.last
+            gap = np.linalg.norm(L["p"] + ms.c - ms.sc.c_t) - ms.R_keep + SAFETY
+            for k, val in (("t", ms.data.time), ("p", L["p"]), ("sep", L["sep"]), ("gap", gap),
+                           ("F", np.linalg.norm(L["F"])), ("fuel", fuel)):
+                log.setdefault(k, []).append(val)
         if ms.docked:
             t_stop = min(t_stop, ms.t_docked + 30.0)
     return fuel
@@ -228,15 +237,87 @@ def summary(ms, fuel):
     print("=" * 72)
 
 
+def plot(ms, log, path="soyuz_roll_dock.png"):
+    """Top view of the path (world x-y) and the time histories."""
+    import matplotlib.pyplot as plt
+
+    L = {k: np.asarray(v) for k, v in log.items()}
+    sc = ms.sc
+    fig, ax = plt.subplots(1, 2, figsize=(13, 5.5))
+    a = ax[0]
+    a.add_patch(plt.Circle(sc.c_t[:2], sc.R_t, color="tab:red", alpha=0.15, label="target keep-out sphere"))
+    a.add_patch(plt.Circle(sc.c_t[:2], ms.R_keep, color="tab:red", fill=False, ls="--",
+                           label="keep-out limit (both spheres + margin)"))
+    a.plot(ms.fmt["x"][:, 0], ms.fmt["x"][:, 1], "k:", lw=1, label="FMT* warm start")
+    a.plot(L["p"][:, 0], L["p"][:, 1], "tab:blue", lw=2, label="chaser port (flown)")
+    a.plot(*L["p"][0, :2], "bo", label="start")
+    a.plot(*ms.meet[:2], "g^", ms=9, label=f"meet point ({MEET:.0f} m out)")
+    a.plot(*sc.port[:2], "rs", label="target port")
+    a.set(xlabel="x (m)", ylabel="y (m)", title="Top view (world frame)", aspect="equal")
+    a.legend(fontsize=8, loc="best")
+    a.grid(alpha=0.3)
+
+    a = ax[1]
+    a.plot(L["t"], L["sep"], label="port separation (m)")
+    t_end = ms.t_meet if ms.t_meet is not None else np.inf
+    a.plot(L["t"], np.where(L["t"] <= t_end, L["gap"], np.nan), label="keep-out sphere gap, approach (m)")
+    a.plot(L["t"], L["F"] / 10, label="thrust / 10 (N)")
+    a.plot(L["t"], 100 * L["fuel"], label="fuel x 100 (m/s)")
+    if ms.t_meet is not None:
+        a.axvline(ms.t_meet, color="g", ls="--", lw=1, label="meet point: start roll + tube")
+    if ms.docked:
+        a.axvline(ms.t_docked, color="r", ls="--", lw=1, label="docked")
+    a.set(xlabel="time (s)", title=f"Target rolling at {ms.spin} deg/s", ylim=(-5, None))
+    a.legend(fontsize=8)
+    a.grid(alpha=0.3)
+    fig.tight_layout()
+    fig.savefig(path, dpi=150)
+    print(f"saved {path}")
+
+
+def view(ms, speed=25.0):
+    """Live 3D view in the browser (mjorbit viewer). Speed buttons in the panel."""
+    from viewer import MjOrbitViewer
+    from viewer.viewer import _SPEED_OPTIONS
+
+    v = MjOrbitViewer(ms.model, ms.data, port=8080, show_earth=True, show_axes=True,
+                      track_body="target", camera_distance=50000.0, render_frame="eci")
+    v.set_local_scene_scale(250.0)
+    v._speed_index = min(range(len(_SPEED_OPTIONS)), key=lambda i: abs(_SPEED_OPTIONS[i] - speed))
+    v._speed = _SPEED_OPTIONS[v._speed_index]
+    v._speed_md.content = v._speed_markdown()
+    print("Open http://localhost:8080 in your browser (Ctrl+C here to stop). Don't press Reset.")
+    said = set()
+
+    def step(data, t):
+        ctrl = ms(data.time)
+        for name, when in (("meet point reached, rolling with the target", ms.t_meet), ("DOCKED", ms.t_docked)):
+            if when is not None and name not in said:
+                said.add(name)
+                print(f"t = {when:6.0f} s  {name}", flush=True)
+        return ctrl
+
+    v.run(duration=None, action_fn=step)  # keeps running (docked) until Ctrl+C
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--start", type=float, nargs=3, default=(-40.0, -70.0, 5.0),
                     help="chaser port position at spawn, world frame (m)")
     ap.add_argument("--spin", type=float, default=SPIN, help="target roll rate (deg/s)")
+    ap.add_argument("--plot", action="store_true", help="save soyuz_roll_dock.png")
+    ap.add_argument("--viewer", action="store_true", help="live 3D view at http://localhost:8080")
+    ap.add_argument("--speed", type=float, default=25.0, help="viewer start speed (x real time)")
     args = ap.parse_args()
 
     ms = Mission(np.asarray(args.start, float), args.spin)
-    summary(ms, run(ms))
+    if args.viewer:
+        view(ms, args.speed)
+        return
+    log = {} if args.plot else None
+    summary(ms, run(ms, log))
+    if args.plot:
+        plot(ms, log)
 
 
 if __name__ == "__main__":
