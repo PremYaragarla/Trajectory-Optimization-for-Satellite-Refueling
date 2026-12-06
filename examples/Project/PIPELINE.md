@@ -147,17 +147,31 @@ r'' = G_F (r + c) − ω × (ω × (r + c)) − ω' × (r + c) − 2 ω × r' + 
   meet point, tube and keep-out shape are all time-varying. In F they are
   constants, and the motion goes into `M` and `W`.
 
-**Two numerical requirements of the rotating frame** (both found the hard way):
+**Four numerical requirements of the rotating frame** (all found the hard way):
 
-1. **The integration step must resolve the rotation.** `rotating_dock` sizes
-   the IPOPT RK4 sub-steps so that `|ω| h ≤ 0.2 rad`. Without this, a
-   10 °/s target turns 90° per 9 s interval and the plan is wrong.
+1. **The step must be exact for the rotation.** With `M`, `W` and the thrust
+   held over an interval the motion is linear, so `frame.discretize()` takes
+   the exact step from a 10×10 matrix exponential (IPOPT and the reference
+   both use it). A plain RK4 step is wrong once a 10 °/s target turns 90° per
+   interval, and RK4 sub-steps small enough to fix that made each solve 4×
+   slower.
 2. **The tracking reference must be integrated, not extrapolated.**
    final_docking extrapolates a parabola from each node. That is exact in
    world axes, but in F a coasting chaser follows a curve. The parabola drifts
    about 1 m per 24 s interval, and the PD burns fuel fighting it (1.51 instead
    of 0.43 m/s). `rotating_dock.dock.dense()` integrates the plan every 0.5 s
    with its own model.
+3. **…and interpolated with a cubic, not linearly.** Far off the spin axis a
+   chaser at rest in space moves fast in F (ω × 70 m ≈ 12 m/s at 10 °/s) on a
+   tight curve, and a straight line between the 0.5 s points cuts inside it by
+   a few cm. The PD then thrusts outwards the whole way. `follow()` uses cubic
+   Hermite interpolation (position from the velocities, velocity from the
+   accelerations), which took the 10 °/s approach from 1.02 to 0.40 m/s.
+4. **FMT\* samples must be near inertial rest, not rest in F.** Its sampled
+   velocities are `−ω × ρ` (at rest in space) plus up to 0.2 m/s. Sampled
+   around rest in F, every edge from the start pays to co-rotate with the
+   target: that made FMT\* pick short, costly routes, and on the Endurance
+   (a bigger keep-out sphere) find no path at all above 1 °/s.
 
 **Feasibility limit.** To stay at rest in F at a point `d` from the target CoM,
 off the spin axis, the chaser must supply about `ω⊥² d` of acceleration
@@ -356,26 +370,54 @@ the sphere's surface.
 
 | Spin (°/s) | final_docking | rotating_dock | Method C (1 m handover) | Method C (15 m) | MPPI alone |
 |---|---|---|---|---|---|
-| 0 | 0.43 | — | 2.39 | 3.00 | 3.79 |
+| 0 | 0.43 | **0.39** | 2.39 | 3.00 | 3.79 |
 | 1 | 0.43 | **0.43** | 2.60 | 2.86 | 3.70 |
-| 3 | 0.43 | 1.12 | 2.67 | 3.46 | 3.91 |
-| 6 | 0.43 | — | 2.94 | 4.01 | 4.42 |
-| 10 | 0.43 | 1.43 | 7.41 | 7.19 | 6.44 |
+| 3 | 0.43 | **0.42** | 2.67 | 3.46 | 3.91 |
+| 6 | 0.43 | 0.46 | 2.94 | 4.01 | 4.42 |
+| 10 | 0.43 | 0.55 | 7.41 | 7.19 | 6.44 |
+
+(rotating_dock before the cubic reference and the FMT\* sampling fix, §3:
+1.12 m/s at 3 °/s and 1.43 at 10.)
 
 Docking times:
 
 - **final_docking:** always 1018 s, from its fixed 720 s + 300 s timeline.
 - **MPPI alone:** 479–576 s.
 - **Method C:** 750–941 s.
-- **rotating_dock:** 1258 s at 1 °/s, 538 s at 3 and 10 °/s. Its FMT\* chose a
-  shorter route at the faster rolls.
+- **rotating_dock:** 1138–1258 s (FMT\* routes of 840–960 s, plus 300 s final).
 
 ### Two-Soyuz scene, off-axis tumble (the case final_docking was not built for)
 
 | Tumble (°/s, body) | final_docking | rotating_dock |
 |---|---|---|
-| (1, 0.5, 0.5) | **not docked**: stuck 21 m out in the approach | **docked** 1017 s, 1.66 m/s, 14.3 m sphere gap; meet-point hold needs 13% of authority |
-| (0.5, 1, 1) | **not docked**: stuck 24 m out | **docked** 563 s, 3.22 m/s, 14.1 m sphere gap; hold needs 45% |
+| (1, 0.5, 0.5) | **not docked**: stuck 21 m out in the approach | **docked** 824 s, 1.66 m/s; meet-point hold needs 13% of authority |
+| (0.5, 0.5, 1) | — | **docked** 826 s, 2.35 m/s; hold needs 28% |
+| (0.5, 1, 1) | **not docked**: stuck 24 m out | **docked** 669 s, 3.02 m/s; hold needs 45% |
+
+### Endurance target (`rotating_dock/endurance_dock.py` vs the `final_endurance` branch)
+
+final_endurance's scene: the 500 t, 64 m Endurance ring (keep-out sphere
+34.5 m), rolling about its docking axis; Soyuz chaser from (−40, −70, 5) m;
+meet point 30 m out. `endurance_dock.py` is rotating_dock's mission on that
+scene (`endurance_scene.py`).
+
+| Target motion (°/s) | final_endurance | rotating_dock (Endurance) |
+|---|---|---|
+| roll 0 | 0.66 m/s, docked 1138 s | **0.55**, 1198 s |
+| roll 1 | 0.66, 1138 s | **0.48**, 1498 s |
+| roll 3 | 0.66, 1138 s | **0.56**, 1258 s |
+| roll 6 | 0.66, 1138 s | **0.62**, 1198 s |
+| roll 10 | 0.66, 1138 s | 0.85, 1258 s |
+| tumble (1, 0.5, 0.5), body | (no `--tumble`; built for a roll) | **docked** 537 s, 4.87 m/s; hold needs 64% |
+| tumble (0.5, 0.5, 1) | — | **docked** 537 s, 4.84 m/s; hold needs 55% |
+| tumble (0.5, 1, 1) | — | **docked** 627 s, 6.08 m/s; hold needs 95% |
+
+final_endurance's fuel does not depend on the roll rate: a roll about the
+docking axis leaves the port and the sphere fixed in world, so its world-frame
+plan is the same at every rate. The Endurance's off-axis tumbles cost far
+more than the Soyuz's: the meet point is 30 + 12.7 m from its CoM, and
+(0.5, 1, 1) °/s already needs 95% of the thrust just to hold there, the edge
+of the feasibility limit above.
 
 ---
 
@@ -408,12 +450,11 @@ Docking times:
 and make it robust deliberately. Keep MPPI only as an optional safety layer,
 added if testing shows a need for it.** Concretely, in order:
 
-1. **Fix the known inefficiency.** On fast rolls `rotating_dock` uses 1.1–1.4
-   m/s against final_docking's 0.43, although the problem is physically
-   identical. The likely causes are its FMT\* picking a short, fast route
-   (538 s versus 1018 s), and the chaser rolling with the target from the start
-   instead of only at the meet point. Fixing these should bring the fast-roll
-   case back to the optimum.
+1. **~~Fix the known inefficiency.~~ Done** (§3, points 3 and 4): fast rolls
+   now cost 0.42–0.55 m/s against final_docking's 0.43 (were 1.1–1.4). What
+   remains at 10 °/s (+0.1 m/s) is the chaser rolling with the target from the
+   start; rolling only from the meet point, as final_docking does, would
+   remove it for pure rolls.
 2. **Bring in Method B's geometry.** Use the CoACD hulls and corridor planes
    instead of two spheres, with the ISS as the tumbling target. Combined with
    `rotating_dock`'s mission (meet point, tube, latch), this gives the full
@@ -490,7 +531,8 @@ pixi run python examples/Project/soyuz_roll_pipeline.py --viewer --spin 3 --port
 pixi run python examples/Project/soyuz_roll_mppi.py --spin 3         # MPPI alone on the two-Soyuz scene
 pixi run python examples/Project/rotating_dock/dock.py --spin 1      # Method D
 pixi run python examples/Project/rotating_dock/dock.py --tumble 1 0.5 0.5
-pixi run python examples/Project/rotating_dock/dock.py --viewer
+pixi run python examples/Project/rotating_dock/dock.py --viewer --port 8091
+pixi run python examples/Project/rotating_dock/endurance_dock.py --spin 3   # Endurance target
 ```
 
 Comparing against final_docking itself needs its files. Check the branch out

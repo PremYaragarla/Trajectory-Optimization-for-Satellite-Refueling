@@ -40,10 +40,11 @@ import time
 
 import mujoco
 import numpy as np
+import scene as soyuz_scene
 from fmt import FMT
 from frame import TargetFrame, cross, discretize, relative_state
 from ipopt import N, Solver
-from scene import MASS, THRUST_MAX, TORQUE_MAX, Scene, orbit_model
+from scene import MASS, THRUST_MAX, TORQUE_MAX
 
 from mjorbit import OrbitInit, mjo_forward, mjo_step
 from mjorbit.constants import GM_EARTH, R_EARTH
@@ -88,45 +89,65 @@ def dense(plan):
     """The plan stepped from each node with that interval's thrust and model
     (exact steps, ~DENSE_STEP s): the reference between nodes. final_docking
     extrapolates a parabola from the node instead, which is fine in the world
-    frame but drifts in a turning frame (a coast there curves)."""
+    frame but drifts in a turning frame (a coast there curves). Returns times,
+    states and, per fine segment, the accelerations at its two ends (for the
+    cubic interpolation in follow())."""
     t, x, u, M, W, c = plan["t"], plan["x"], plan["u"], plan["M"], plan["W"], plan["c"]
-    ts, xs = [np.array([t[0]])], [x[:1]]
+    ts, xs, acc = [np.array([t[0]])], [x[:1]], []
     for k in range(len(u)):
         n = max(1, int(np.ceil((t[k + 1] - t[k]) / DENSE_STEP)))
         h = (t[k + 1] - t[k]) / n
         Phi, Gam, g = discretize(M[k], W[k], c, h, MASS)
         step = Gam @ u[k] + g
-        s, out = x[k], np.empty((n, 6))
+        s, out = x[k], np.empty((n + 1, 6))
+        out[0] = s
         for i in range(n):
             s = Phi @ s + step
-            out[i] = s
+            out[i + 1] = s
+        a = (out[:, :3] + c) @ M[k].T + out[:, 3:] @ W[k].T + u[k] / MASS
+        acc.append(np.stack([a[:-1], a[1:]], 1))
         ts.append(t[k] + h * np.arange(1, n + 1))
-        xs.append(out)
-    return np.concatenate(ts), np.concatenate(xs)
+        xs.append(out[1:])
+    return np.concatenate(ts), np.concatenate(xs), np.concatenate(acc)
+
+
+def hermite(s, h, y0, d0, y1, d1):
+    """Cubic Hermite between (y0, slope d0) and (y1, slope d1), fraction s of h."""
+    s2, s3 = s * s, s * s * s
+    return ((2 * s3 - 3 * s2 + 1) * y0 + (s3 - 2 * s2 + s) * h * d0
+            + (-2 * s3 + 3 * s2) * y1 + (s3 - s2) * h * d1)
 
 
 def follow(plan, tau, x, goal, wn=0.2, zeta=1.0):
     """Thrust in F tau s into `plan`: planned thrust + PD on the dense planned
-    state. After the plan: PD onto goal."""
+    state. After the plan: PD onto goal. The reference between dense points is
+    cubic (position from the velocities, velocity from the accelerations):
+    linear interpolation cuts the corners of the fast curving paths a turning
+    frame produces, and the PD then thrusts all the way to pull outwards."""
     t, dt = plan["t"], plan["t"][1] - plan["t"][0]
     if tau >= t[-1]:
         u, (p, v) = np.zeros(3), goal
     else:
         u = plan["u"][min(int(tau // dt), len(plan["u"]) - 1)]
-        tf, xf = plan["t_fine"], plan["x_fine"]
+        tf, xf, af = plan["t_fine"], plan["x_fine"], plan["a_fine"]
         i = min(max(int(np.searchsorted(tf, tau)), 1), len(tf) - 1)
-        s = (tau - tf[i - 1]) / (tf[i] - tf[i - 1])
-        ref = xf[i - 1] + s * (xf[i] - xf[i - 1])
-        p, v = ref[:3], ref[3:]
+        h = tf[i] - tf[i - 1]
+        s = (tau - tf[i - 1]) / h
+        x0, x1, a0, a1 = xf[i - 1], xf[i], af[i - 1, 0], af[i - 1, 1]
+        p = hermite(s, h, x0[:3], x0[3:], x1[:3], x1[3:])
+        v = hermite(s, h, x0[3:], a0, x1[3:], a1)
     return u + MASS * (wn**2 * (p - x[:3]) + 2 * zeta * wn * (v - x[3:]))
 
 
 class Mission:
-    def __init__(self, start, spin_deg_s=SPIN, tumble_deg_s=None):
+    def __init__(self, start, spin_deg_s=SPIN, tumble_deg_s=None, scene=soyuz_scene, meet=MEET,
+                 target="Soyuz"):
         # --- 0. setup -------------------------------------------------------------
-        self.sc = sc = Scene()
+        # scene: a module with Scene and orbit_model (scene.py, endurance_scene.py)
+        self.sc = sc = scene.Scene()
+        self.meet, self.target = meet, target
         self.r_eci, self.v_eci = circular_orbit()
-        self.model = orbit_model(SIM_DT)
+        self.model = scene.orbit_model(SIM_DT)
         self.data = d = self.model.make_data(orbit=OrbitInit(R_eci=self.r_eci, V_eci=self.v_eci))
         port_local = sc.m.body_pos[sc.m.body("chaser_port").id]
         R0 = sc.R_port  # chaser port frame = target port frame (docked attitude)
@@ -135,22 +156,23 @@ class Mission:
         d.qpos[sc.c_qpos:sc.c_qpos + 3] = np.asarray(start) - R0 @ port_local
         d.qpos[sc.c_qpos + 3:sc.c_qpos + 7] = q
         d.qvel[:] = 0.0
-        # Target rotation (body frame = world at t = 0): a roll about the docking axis,
-        # or any tumble; the CoM stays put.
+        # Target rotation: a roll about the docking axis, or any tumble (body axes);
+        # the CoM stays put. The free joint takes the angular velocity in body axes.
+        R_t0 = sc.d.xmat[sc.target_id].reshape(3, 3)
         if tumble_deg_s is None:
-            w = np.radians(spin_deg_s) * sc.axis
+            w = R_t0.T @ (np.radians(spin_deg_s) * sc.axis)
             self.label = f"rolling {spin_deg_s:g} deg/s about its docking axis"
         else:
             w = np.radians(np.asarray(tumble_deg_s, float))
             self.label = f"tumbling ({', '.join(f'{v:g}' for v in tumble_deg_s)}) deg/s"
         origin = sc.d.xpos[sc.target_id]
-        d.qvel[sc.t_dof:sc.t_dof + 6] = np.r_[np.cross(w, origin - sc.com), w]
+        d.qvel[sc.t_dof:sc.t_dof + 6] = np.r_[np.cross(R_t0 @ w, origin - sc.com), w]
         mjo_forward(self.model, d)
         self.w0 = w
 
         # Constant in F: docking axis, meet point, target sphere centre, chaser sphere offset.
         self.axis_F = sc.R_port.T @ sc.axis  # (-1, 0, 0)
-        self.meet_F = MEET * self.axis_F
+        self.meet_F = meet * self.axis_F
         self.c_t_F = sc.R_port.T @ (sc.c_t - sc.port)
         self.c_F = sc.c_body  # chaser port -> its sphere centre: body = F when aligned
         self.R_keep = sc.R_t + sc.R_c + SAFETY
@@ -220,7 +242,7 @@ class Mission:
                                 solve_time=sol["solve_time"]))
         if sol["success"] or not same:
             sol.update(M=Ms, W=Ws, c=frame.c, frame=frame, t0=t)
-            sol["t_fine"], sol["x_fine"] = dense(sol)
+            sol["t_fine"], sol["x_fine"], sol["a_fine"] = dense(sol)
             self.plan, self.plan_time = dict(sol, phase=self.phase), t
 
     # --- controller, called every simulation step ----------------------------------
@@ -280,7 +302,7 @@ def run(ms):
 def summary(ms, dv, dv_l1, wall):
     f = ms.fmt
     print("=" * 76)
-    print(f"Soyuz -> Soyuz {ms.label} (target frame)")
+    print(f"Soyuz -> {ms.target} {ms.label} (target frame)")
     print("=" * 76)
     print(f"keep-out         target sphere {ms.sc.R_t:.2f} m, chaser sphere {ms.sc.R_c:.2f} m, "
           f"margin {SAFETY} m")
@@ -373,7 +395,7 @@ class Overlay:
         e1 = np.cross(a, [0.0, 0.0, 1.0] if abs(a[2]) < 0.9 else [0.0, 1.0, 0.0])
         e1 /= np.linalg.norm(e1)
         e2 = np.cross(a, e1)
-        s = np.linspace(0.0, MEET, 2)
+        s = np.linspace(0.0, ms.meet, 2)
         lines = [np.outer(s, a)]
         ang = np.linspace(0, 2 * np.pi, 25)
         ring = TUBE * (np.outer(np.cos(ang), e1) + np.outer(np.sin(ang), e2))
@@ -381,7 +403,7 @@ class Overlay:
             off = TUBE * (np.cos(th) * e1 + np.sin(th) * e2)
             lines.append(np.outer(s, a) + off)
         segs = [np.stack([L_[:-1], L_[1:]], 1) for L_ in lines]
-        for d_ in (0.0, MEET / 2, MEET):
+        for d_ in (0.0, ms.meet / 2, ms.meet):
             R_ = ring + d_ * a
             segs.append(np.stack([R_[:-1], R_[1:]], 1))
         segs = np.concatenate(segs)
@@ -455,7 +477,7 @@ def view(ms, speed=25.0, port=8080):
     v.run(duration=None, action_fn=step)
 
 
-def main():
+def main(scene=soyuz_scene, meet=MEET, target="Soyuz"):
     ap = argparse.ArgumentParser()
     ap.add_argument("--start", type=float, nargs=3, default=(-40.0, -70.0, 5.0),
                     help="chaser port position at spawn, world frame (m)")
@@ -467,7 +489,7 @@ def main():
     ap.add_argument("--port", type=int, default=8080, help="viewer port")
     args = ap.parse_args()
 
-    ms = Mission(np.asarray(args.start, float), args.spin, args.tumble)
+    ms = Mission(np.asarray(args.start, float), args.spin, args.tumble, scene, meet, target)
     if args.viewer:
         view(ms, args.speed, args.port)
         return

@@ -13,6 +13,7 @@ pixi run python examples/Project/soyuz_roll_pipeline.py --viewer --spin 3 [--por
 pixi run python examples/Project/soyuz_roll_pipeline.py --compare    # vs MPPI alone, 0-10 deg/s
 pixi run python examples/Project/rendezvous_planner/run.py           # planner + viewer
 pixi run python examples/Project/rotating_dock/dock.py --tumble 1 0.5 0.5 [--viewer --port 8091]
+pixi run python examples/Project/rotating_dock/endurance_dock.py --spin 3   # same, Endurance target
 ```
 
 | Path | Contents |
@@ -21,5 +22,6 @@ pixi run python examples/Project/rotating_dock/dock.py --tumble 1 0.5 0.5 [--vie
 | `soyuz_roll_pipeline.py` | final_docking's scene with FMT* warm start → IPOPT re-solved every 10 s in the target port frame → MPPI within `MPPI_CLEARANCE` (1 m) of the keep-out sphere → hold → dock. |
 | `soyuz_roll_mppi.py`, `.xml` | final_docking's two-Soyuz rolling-target scene, rebuilt with the body/sensor names `collision_avoidance` expects; MPPI alone on it, hull-gap measurement, and `--compare DIR` against final_docking's `soyuz_roll_dock.py`. Needed by the pipeline. |
 | `rendezvous_planner/` | Collision-free minimum-fuel approach to the ISS hold point: FMT* (or RRT) warm start, CasADi/IPOPT with safe-corridor planes against the CoACD hulls (10 m clearance), planned in the tumbling target's frame (`target.py`), flown in mjorbit and shown in the browser. See its README. |
-| `rotating_dock/` | Copy of final_docking's FMT* + IPOPT mission (re-solve every 10 s, meet point, 1 m tube, latch) planned and tracked in the target port frame (`frame.py`: predicted torque-free rotation, CW gravity gradient + Coriolis/centrifugal/Euler terms; RK4 steps sized to the spin; dense tracking reference), so the target may roll (`--spin`) or tumble about any axis (`--tumble WX WY WZ`). |
+| `rotating_dock/` | Copy of final_docking's FMT* + IPOPT mission (re-solve every 10 s, meet point, 1 m tube, latch) planned and tracked in the target port frame (`frame.py`: predicted torque-free rotation, CW gravity gradient + Coriolis/centrifugal/Euler terms; exact per-interval steps; dense cubic tracking reference), so the target may roll (`--spin`) or tumble about any axis (`--tumble WX WY WZ`). `endurance_dock.py` + `endurance_scene.py`: the same mission on final_endurance's Endurance target (meet point 30 m). |
+| `assets/endurance/` | final_endurance's Endurance STL meshes. |
 | `coacd/` | `make_coacd.py` (offline, `pip install coacd`) and its output `iss_coacd/`: the ISS collision meshes split into 97 convex pieces, used by `rendezvous_planner/scene.xml` and by `collision_avoidance`'s keep-out sizing. |

@@ -8,8 +8,11 @@ arXiv 1601.00042, Alg. 1):
   dynamics  rho'' = M rho + W rho',  rho = r + c  (frame.py), with the target
             spin and the gravity gradient frozen at plan time (IPOPT then
             uses the time-varying model)
-  samples   Halton points in a box of positions and velocities, kept if they
-            are outside the keep-out spheres
+  samples   Halton points in a box of positions, kept if they are outside the
+            keep-out spheres; velocities within v_max of *inertial rest*
+            (v = -w x rho = W rho / 2 in F), not of rest in F: far off the spin
+            axis a chaser at rest in space moves fast in F, and samples at rest
+            in F would make every edge pay to co-rotate (or find no path)
   edges     two-impulse transfer in time T:  x_f = Phi(T)(x_0 + B dv1) + B dv2,
             cost |dv1| + |dv2| (delta-v, m/s), best T from DURATIONS;
             collision-checked every EDGE_DT s along the coasting arc
@@ -37,6 +40,7 @@ class FMT:
         the keep-out zones."""
         self.free, self.n, self.j_max, self.v_max, self.seed = free, n, j_max, v_max, seed
         self.c = np.r_[c, np.zeros(3)]  # x -> [rho, v]
+        self.Wh = 0.5 * np.asarray(W)  # rho -> F velocity of inertial rest (-w x rho)
         A = np.block([[np.zeros((3, 3)), np.eye(3)], [M, W]])
         k_max = int(max(DURATIONS) / EDGE_DT)
         self.Phi = [expm(A * EDGE_DT * k) for k in range(k_max + 1)]  # Phi at 0, 5, 10, ... s
@@ -73,7 +77,8 @@ class FMT:
         lo = np.minimum(np.minimum(x_start[:3], x_goal[:3]), centre) - pad
         hi = np.maximum(np.maximum(x_start[:3], x_goal[:3]), centre) + pad
         h = qmc.Halton(d=6, seed=self.seed).random(4 * self.n)
-        S = np.hstack([lo + h[:, :3] * (hi - lo), self.v_max * (2 * h[:, 3:] - 1)])
+        P = lo + h[:, :3] * (hi - lo)
+        S = np.hstack([P, (P + self.c[:3]) @ self.Wh.T + self.v_max * (2 * h[:, 3:] - 1)])
         return S[self.free(S[:, :3])][: self.n]
 
     def plan(self, x_start, x_goal, centre):
