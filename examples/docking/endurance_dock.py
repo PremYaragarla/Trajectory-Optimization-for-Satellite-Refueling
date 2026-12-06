@@ -1,11 +1,12 @@
-"""Soyuz docks with a Soyuz that rolls 1 deg/s about its docking axis (mjorbit).
+"""Soyuz docks with the Endurance, which rolls 1 deg/s about its docking axis (mjorbit).
 
-  0. setup     two Soyuz on a 400 km orbit; the target rolls about its docking
-               axis (its centre of mass is on that axis, so the port stays put)
-  1. warm start  FMT* (soyuz_roll_fmt.py) from the chaser to the meet point,
+  0. setup     Soyuz chaser and Endurance target on a 400 km orbit; the target
+               rolls about its docking axis (its centre of mass is on that axis,
+               so the port stays put)
+  1. warm start  FMT* (endurance_fmt.py) from the chaser to the meet point,
                MEET m out on the docking axis, at rest, outside the keep-out
-               spheres around both craft (soyuz_roll_scene.py)
-  2. approach  IPOPT (soyuz_roll_ipopt.py, "keepout" mode) re-solves every
+               spheres around both craft (endurance_scene.py)
+  2. approach  IPOPT (endurance_ipopt.py, "keepout" mode) re-solves every
                REPLAN s, warm-started by FMT* and then by its last plan, to
                reach the meet point. The chaser holds a fixed attitude.
   3. final     at the meet point: the reaction wheels start the same 1 deg/s
@@ -17,10 +18,10 @@
 Between solves the chaser follows the latest plan: planned thrust + PD on the
 planned state. Run from the repository root:
 
-    pixi run python examples/docking/soyuz_roll_dock.py                    # summary
-    pixi run python examples/docking/soyuz_roll_dock.py --start 60 -70 10  # other spawn
-    pixi run python examples/docking/soyuz_roll_dock.py --plot     # + soyuz_roll_dock.png
-    pixi run python examples/docking/soyuz_roll_dock.py --viewer   # 3D, http://localhost:8080
+    pixi run python examples/docking/endurance_dock.py                    # summary
+    pixi run python examples/docking/endurance_dock.py --start 60 -70 10  # other spawn
+    pixi run python examples/docking/endurance_dock.py --plot     # + endurance_dock.png
+    pixi run python examples/docking/endurance_dock.py --viewer   # 3D, http://localhost:8080
 """
 
 from __future__ import annotations
@@ -32,13 +33,15 @@ import numpy as np
 
 from mjorbit import OrbitInit, mjo_forward, mjo_step
 from mjorbit.constants import GM_EARTH, R_EARTH
-from soyuz_roll_fmt import FMT
-from soyuz_roll_ipopt import N, Solver, gravity_gradient
-from soyuz_roll_scene import MASS, THRUST_MAX, TORQUE_MAX, Scene, orbit_model
+from endurance_fmt import FMT
+from endurance_ipopt import N, Solver, gravity_gradient
+from endurance_scene import MASS, THRUST_MAX, TORQUE_MAX, Scene, orbit_model
 
 SIM_DT = 0.01  # s
 SPIN = 1.0  # deg/s, target roll rate
-MEET = 20.0  # m, meet point distance from the target port, on the docking axis
+MEET = 30.0  # m, meet point distance from the target port, on the docking axis
+#   (30, not 20: the Endurance keep-out sphere, R = 34.5 m around the 64 m ring,
+#    plus the Soyuz sphere and SAFETY reaches 25.3 m out from the port)
 SAFETY = 2.0  # m, extra margin on the keep-out spheres
 REPLAN, LAST_REPLAN = 10.0, 20.0  # s between solves; no new solve with less time left
 FINAL_TIME = 300.0  # s, meet point -> port
@@ -100,8 +103,9 @@ class Mission:
         d.qpos[sc.c_qpos + 3:sc.c_qpos + 7] = q
         d.qvel[:] = 0.0
         w = np.radians(spin_deg_s) * sc.axis  # target roll, about the axis through its CoM
-        origin = sc.d.xpos[sc.target_id]  # target body origin (body frame = world at t = 0)
-        d.qvel[sc.t_dof:sc.t_dof + 6] = np.r_[np.cross(w, origin - sc.com), w]
+        origin = sc.d.xpos[sc.target_id]  # target body origin
+        R_t = sc.d.xmat[sc.target_id].reshape(3, 3)  # freejoint: linear vel in world, angular in body frame
+        d.qvel[sc.t_dof:sc.t_dof + 6] = np.r_[np.cross(w, origin - sc.com), R_t.T @ w]
         mjo_forward(self.model, d)
 
         # Keep-out: |p + c - c_t| >= R_keep for the chaser port p.
@@ -215,7 +219,7 @@ def run(ms, log=None):
 def summary(ms, fuel):
     f = ms.fmt
     print("=" * 72)
-    print(f"Soyuz -> Soyuz rolling at {ms.spin} deg/s (mjorbit)")
+    print(f"Soyuz -> Endurance rolling at {ms.spin} deg/s (mjorbit)")
     print("=" * 72)
     print(f"keep-out         target sphere {ms.sc.R_t:.2f} m, chaser sphere {ms.sc.R_c:.2f} m, margin {SAFETY} m")
     print(f"FMT* warm start  {f['hops']} hops, {f['duration']:.0f} s, {f['fuel']:.3f} m/s, planned in {f['plan_time']:.2f} s")
@@ -237,7 +241,7 @@ def summary(ms, fuel):
     print("=" * 72)
 
 
-def plot(ms, log, path="soyuz_roll_dock.png"):
+def plot(ms, log, path="endurance_dock.png"):
     """Top view of the path (world x-y) and the time histories."""
     import matplotlib.pyplot as plt
 
@@ -305,7 +309,7 @@ def main():
     ap.add_argument("--start", type=float, nargs=3, default=(-40.0, -70.0, 5.0),
                     help="chaser port position at spawn, world frame (m)")
     ap.add_argument("--spin", type=float, default=SPIN, help="target roll rate (deg/s)")
-    ap.add_argument("--plot", action="store_true", help="save soyuz_roll_dock.png")
+    ap.add_argument("--plot", action="store_true", help="save endurance_dock.png")
     ap.add_argument("--viewer", action="store_true", help="live 3D view at http://localhost:8080")
     ap.add_argument("--speed", type=float, default=25.0, help="viewer start speed (x real time)")
     args = ap.parse_args()

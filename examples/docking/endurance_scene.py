@@ -1,7 +1,10 @@
-"""Scene for the rolling-target docking: two Soyuz, keep-out spheres, port states.
+"""Scene for the rolling-target docking: Soyuz chaser, Endurance target, keep-out spheres.
 
-  target   passive Soyuz, centre of mass on its docking axis, so it rolls about
-           that axis (soyuz_roll_dock.py gives it 1 deg/s). Nose (port) toward +x.
+  target   passive Endurance (the Interstellar ring ship, meshes from the STL
+           files in examples/docking/assets/endurance): 500 t, 64 m ring, centre
+           of mass on its spin/docking axis, so it rolls about that axis
+           (endurance_dock.py gives it 1 deg/s). Docking port on the hub,
+           12.7 m from the centre of mass, facing +x.
   chaser   Soyuz with 6 actuators: 3 thrusters (+-400 N per body axis) and
            3 reaction wheels (+-150 N m). Its centre of mass is on its port, so
            "chaser position" = "chaser port position".
@@ -14,7 +17,7 @@ with p the chaser port, c the (fixed) offset from the chaser port to its sphere
 centre, c_t / R_t the target sphere and R_c the chaser sphere radius.
 
 The scene is written as XML here (no separate .xml file needed); it loads the
-Soyuz mesh from examples/docking/assets.
+Soyuz and Endurance meshes from examples/docking/assets.
 """
 
 from __future__ import annotations
@@ -27,27 +30,44 @@ import numpy as np
 
 from mjorbit import MjoSpec
 
-ASSET = Path(__file__).resolve().with_name("assets") / "Soyuz" / "Soyuz_lowpoly" / "Soyuz_lowpoly.xml"
-MASS = 7000.0
-THRUST_MAX = 400.0 
-TORQUE_MAX = 150.0
+ASSETS = Path(__file__).resolve().with_name("assets")
+ASSET = ASSETS / "Soyuz" / "Soyuz_lowpoly" / "Soyuz_lowpoly.xml"  # chaser mesh
+ENDURANCE = ASSETS / "endurance"  # target meshes (frame + modules STL)
+MASS = 7000.0  # kg, Soyuz chaser
+THRUST_MAX = 400.0  # N per body axis
+TORQUE_MAX = 150.0  # N m per body axis
+TARGET_MASS = 5.0e5  # kg, Endurance
+TARGET_INERTIA = "1.468e8 1.558e8 2.777e8"  # kg m^2, principal; spin axis = body z
+# STL frame -> centre of mass (the mesh origin is not the centre of mass).
+MESH_OFFSET = "-0.05284316 0.20182162 -0.05973520"
 
 XML = f"""
-<mujoco model="soyuz_roll">
+<mujoco model="endurance_roll">
   <compiler angle="radian"/>
   <option timestep="0.01" gravity="0 0 0" integrator="implicitfast">
     <flag contact="disable"/>
   </option>
   <asset>
     <model name="soyuz_model" file="{ASSET}"/>
+    <mesh name="endurance_modules" file="{ENDURANCE / 'endurance_modules.stl'}" inertia="shell"/>
+    <mesh name="endurance_frame" file="{ENDURANCE / 'endurance_frame.stl'}" inertia="shell"/>
+    <material name="endurance_hull" rgba="0.82 0.82 0.80 1" specular="0.4" shininess="0.3"/>
+    <material name="endurance_frame" rgba="0.55 0.57 0.60 1" specular="0.3"/>
   </asset>
   <worldbody>
-    <body name="target" pos="-1.5 0 0">
+    <!-- Endurance: body origin = centre of mass, body z = spin axis, rotated so the
+         port (body -z) faces world +x. -->
+    <body name="target" pos="0 0 0" quat="0.70710678 0 -0.70710678 0">
       <freejoint/>
-      <inertial pos="1.5 0.2358 -0.067" mass="{MASS}" diaginertia="1.0e4 3.0e4 3.0e4"/>
-      <attach model="soyuz_model" body="Soyuz_lowpoly" prefix="target_"/>
-      <body name="target_port" pos="5.7 0.2358 -0.067" quat="0 0 0 1">
-        <site name="target_port" size="0.2" rgba="1 0 0 1"/>
+      <inertial pos="0 0 0" mass="{TARGET_MASS}" diaginertia="{TARGET_INERTIA}"/>
+      <geom type="mesh" mesh="endurance_modules" pos="{MESH_OFFSET}" material="endurance_hull"
+            group="2" contype="0" conaffinity="0" mass="0"/>
+      <geom type="mesh" mesh="endurance_frame" pos="{MESH_OFFSET}" material="endurance_frame"
+            group="2" contype="0" conaffinity="0" mass="0"/>
+      <body name="target_port" pos="0 0 -12.71" quat="0 0.70710678 0 0.70710678">
+        <geom type="cylinder" size="1.2 0.15" rgba="0.9 0.3 0.1 1" group="2" contype="0"
+              conaffinity="0" mass="0" euler="0 1.5707963 0"/>
+        <site name="target_port" size="0.3" rgba="1 0 0 1"/>
       </body>
     </body>
     <body name="chaser" pos="-60 20 5" quat="0 0 0 1">
@@ -74,7 +94,7 @@ XML = f"""
 
 def scene_path() -> Path:
     """Write the scene XML once to the temp folder and return its path."""
-    path = Path(tempfile.gettempdir()) / "soyuz_roll_scene.xml"
+    path = Path(tempfile.gettempdir()) / "endurance_scene.xml"
     if not path.exists() or path.read_text() != XML:
         path.write_text(XML)
     return path
@@ -108,13 +128,13 @@ class Scene:
         self.com = self.d.xipos[self.target_id].copy()  # on the axis: the roll centre
 
         # Keep-out spheres.
-        pts_t = self._vertices(self.target_id)
+        pts_t = self._vertices(self.target_id, group=2)
         s = (pts_t - self.port) @ self.axis
         self.c_t = self.port + 0.5 * (s.min() + s.max()) * self.axis  # on the roll axis
         rel = pts_t - self.c_t
         along = rel @ self.axis
         self.R_t = float(np.sqrt(along**2 + np.sum((rel - np.outer(along, self.axis))**2, 1)).max())
-        pts_c = self._vertices(self.chaser_id)
+        pts_c = self._vertices(self.chaser_id, group=3)
         p_c = self.d.site_xpos[self.c_site]
         centre = 0.5 * (pts_c.min(0) + pts_c.max(0))
         self.R_c = float(np.linalg.norm(pts_c - centre, axis=1).max())
@@ -122,11 +142,11 @@ class Scene:
         # while the keep-out is used, so its world value is fixed too).
         self.c_body = self.d.xmat[self.chaser_id].reshape(3, 3).T @ (centre - p_c)
 
-    def _vertices(self, body):
-        """World positions of the mesh vertices of the collision geoms of one craft."""
+    def _vertices(self, body, group):
+        """World positions of the mesh vertices of one craft's mesh geoms in `group`."""
         m, d, out = self.m, self.d, []
         for g in range(m.ngeom):
-            if m.body_rootid[m.geom_bodyid[g]] != body or m.geom_type[g] != mujoco.mjtGeom.mjGEOM_MESH or m.geom_group[g] != 3:
+            if m.body_rootid[m.geom_bodyid[g]] != body or m.geom_type[g] != mujoco.mjtGeom.mjGEOM_MESH or m.geom_group[g] != group:
                 continue
             k = m.geom_dataid[g]
             v = m.mesh_vert[m.mesh_vertadr[k]:m.mesh_vertadr[k] + m.mesh_vertnum[k]]

@@ -22,20 +22,23 @@ minimum-fuel docking of a chaser spacecraft with a target, as a testbed for
 on-orbit refueling. Everything below this section is upstream mjorbit
 documentation and still applies.
 
-**Scenario.** Two Soyuz on a 400 km orbit. The target rolls 1 deg/s about its
-docking axis. FMT* plans a warm-start path from the chaser to a meet point 20 m
-out on the docking axis, outside keep-out spheres around both craft. CasADi +
-IPOPT (receding horizon) flies to the meet point; there the chaser matches the
-roll and IPOPT, with a 1 m tube around the docking axis, flies the final
-approach until the ports latch.
+**Scenario.** A Soyuz chaser and the Endurance (the ring ship from
+*Interstellar*, built from STL meshes in `examples/docking/assets/endurance/`)
+on a 400 km orbit. The Endurance rolls 1 deg/s about its docking axis. FMT*
+plans a warm-start path from the chaser to a meet point 30 m out on the docking
+axis, outside keep-out spheres around both craft. CasADi + IPOPT (receding
+horizon) flies to the meet point; there the chaser matches the roll and IPOPT,
+with a 1 m tube around the docking axis, flies the final approach until the
+ports latch. (The Soyuz-target version of the same pipeline is on the
+`final_docking` branch.)
 
 ```bash
-git clone --branch final_docking https://github.com/PremYaragarla/Trajectory-Optimization-for-Satellite-Refueling.git
+git clone --branch final_endurance https://github.com/PremYaragarla/Trajectory-Optimization-for-Satellite-Refueling.git
 cd Trajectory-Optimization-for-Satellite-Refueling
 pixi install                                                        # dependencies (pixi.toml)
-pixi run python examples/docking/soyuz_roll_dock.py                 # headless summary
-pixi run python examples/docking/soyuz_roll_dock.py --viewer        # live 3D, http://localhost:8080
-pixi run -e report python examples/docking/soyuz_roll_dock.py --plot   # saves soyuz_roll_dock.png
+pixi run python examples/docking/endurance_dock.py                  # headless summary
+pixi run python examples/docking/endurance_dock.py --viewer         # live 3D, http://localhost:8080
+pixi run -e report python examples/docking/endurance_dock.py --plot    # saves endurance_dock.png
 ```
 
 Options: `--start X Y Z` (chaser spawn, m), `--spin DEG_PER_S` (target roll
@@ -46,10 +49,10 @@ The work lives in [`examples/docking/`](examples/docking/):
 
 | File | What it does |
 |---|---|
-| `soyuz_roll_scene.py` | Scene: the two Soyuz (XML inline, mesh from `assets/`), chaser thrusters and reaction wheels, keep-out spheres sized from the meshes, port position/velocity/attitude. |
-| `soyuz_roll_fmt.py` | FMT* under Clohessy-Wiltshire dynamics: two-impulse steering between Halton samples, collision-checked against the keep-out spheres. |
-| `soyuz_roll_ipopt.py` | CasADi + IPOPT minimum-fuel solver: direct multiple shooting with RK4, L1 fuel cost, `"keepout"` mode (approach) and `"tube"` mode (final approach). |
-| `soyuz_roll_dock.py` | The mission: setup, FMT* warm start, IPOPT re-solved every 10 s, PD tracking, attitude control, docking latch; `--viewer` and `--plot`. |
+| `endurance_scene.py` | Scene: Soyuz chaser and Endurance target (XML inline, meshes from `assets/`), chaser thrusters and reaction wheels, keep-out spheres sized from the meshes, port position/velocity/attitude. |
+| `endurance_fmt.py` | FMT* under Clohessy-Wiltshire dynamics: two-impulse steering between Halton samples, collision-checked against the keep-out spheres. |
+| `endurance_ipopt.py` | CasADi + IPOPT minimum-fuel solver: direct multiple shooting with RK4, L1 fuel cost, `"keepout"` mode (approach) and `"tube"` mode (final approach). |
+| `endurance_dock.py` | The mission: setup, FMT* warm start, IPOPT re-solved every 10 s, PD tracking, attitude control, docking latch; `--viewer` and `--plot`. |
 
 **Branches:** `main` holds shared, working code; each collaborator works on
 their own branch and merges into `main` via pull request. To pull simulator
