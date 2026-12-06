@@ -28,8 +28,9 @@ import numpy as np
 from mjorbit import MjoSpec
 
 ASSET = Path(__file__).resolve().with_name("assets") / "Soyuz" / "Soyuz_lowpoly" / "Soyuz_lowpoly.xml"
-MASS = 7000.0  # kg, each Soyuz
-THRUST_MAX, TORQUE_MAX = 400.0, 150.0  # N per body axis, N m per body axis
+MASS = 7000.0
+THRUST_MAX = 400.0 
+TORQUE_MAX = 150.0
 
 XML = f"""
 <mujoco model="soyuz_roll">
