@@ -21,7 +21,7 @@ about any axis (--tumble):
 
 Between solves the chaser follows the latest plan: planned thrust + PD on the
 planned state, in F. Each solve re-measures the target, re-predicts its
-rotation (torque-free Euler) and sizes the RK4 steps to the rotation.
+rotation (torque-free Euler) and plans with exact per-interval steps.
 
 Holding still in F off the spin axis costs thrust: a point d m from the CoM
 needs w_perp^2 d of acceleration (w_perp: spin across the docking axis). The
@@ -41,7 +41,7 @@ import time
 import mujoco
 import numpy as np
 from fmt import FMT
-from frame import TargetFrame, relative_state
+from frame import TargetFrame, cross, discretize, relative_state
 from ipopt import N, Solver
 from scene import MASS, THRUST_MAX, TORQUE_MAX, Scene, orbit_model
 
@@ -59,7 +59,6 @@ DOCK_SPEED = 0.05  # m/s, closing speed at contact
 ATT_WN = 0.1  # rad/s, attitude loop bandwidth (reaction wheels)
 LATCH = dict(sep=0.15, att=10.0, vel=0.2, rate=0.1)  # m, deg, m/s, rad/s
 U_MAX = THRUST_MAX / np.sqrt(3)  # N per F axis in IPOPT, fits the body box at any attitude
-MAX_STEP_ANGLE = 0.2  # rad, RK4 step in IPOPT: |w| h <= this
 
 
 def circular_orbit(alt_km=400.0, inc_deg=51.6):
@@ -86,28 +85,24 @@ DENSE_STEP = 0.5  # s, spacing of the tracking reference
 
 
 def dense(plan):
-    """The plan integrated from each node with that interval's thrust and model
-    (RK4, DENSE_STEP): the reference between nodes. final_docking extrapolates a
-    parabola from the node instead, which is fine in the world frame but drifts
-    in a turning frame (a coast there curves)."""
+    """The plan stepped from each node with that interval's thrust and model
+    (exact steps, ~DENSE_STEP s): the reference between nodes. final_docking
+    extrapolates a parabola from the node instead, which is fine in the world
+    frame but drifts in a turning frame (a coast there curves)."""
     t, x, u, M, W, c = plan["t"], plan["x"], plan["u"], plan["M"], plan["W"], plan["c"]
-    ts, xs = [t[0]], [x[0]]
+    ts, xs = [np.array([t[0]])], [x[:1]]
     for k in range(len(u)):
         n = max(1, int(np.ceil((t[k + 1] - t[k]) / DENSE_STEP)))
-        h, s = (t[k + 1] - t[k]) / n, x[k].copy()
-
-        def f(s, k=k):
-            return np.r_[s[3:], M[k] @ (s[:3] + c) + W[k] @ s[3:] + u[k] / MASS]
-
+        h = (t[k + 1] - t[k]) / n
+        Phi, Gam, g = discretize(M[k], W[k], c, h, MASS)
+        step = Gam @ u[k] + g
+        s, out = x[k], np.empty((n, 6))
         for i in range(n):
-            k1 = f(s)
-            k2 = f(s + h / 2 * k1)
-            k3 = f(s + h / 2 * k2)
-            k4 = f(s + h * k3)
-            s = s + h / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
-            ts.append(t[k] + (i + 1) * h)
-            xs.append(s)
-    return np.array(ts), np.array(xs)
+            s = Phi @ s + step
+            out[i] = s
+        ts.append(t[k] + h * np.arange(1, n + 1))
+        xs.append(out)
+    return np.concatenate(ts), np.concatenate(xs)
 
 
 def follow(plan, tau, x, goal, wn=0.2, zeta=1.0):
@@ -118,7 +113,10 @@ def follow(plan, tau, x, goal, wn=0.2, zeta=1.0):
         u, (p, v) = np.zeros(3), goal
     else:
         u = plan["u"][min(int(tau // dt), len(plan["u"]) - 1)]
-        ref = np.array([np.interp(tau, plan["t_fine"], plan["x_fine"][:, i]) for i in range(6)])
+        tf, xf = plan["t_fine"], plan["x_fine"]
+        i = min(max(int(np.searchsorted(tf, tau)), 1), len(tf) - 1)
+        s = (tau - tf[i - 1]) / (tf[i] - tf[i - 1])
+        ref = xf[i - 1] + s * (xf[i] - xf[i - 1])
         p, v = ref[:3], ref[3:]
     return u + MASS * (wn**2 * (p - x[:3]) + 2 * zeta * wn * (v - x[3:]))
 
@@ -170,18 +168,17 @@ class Mission:
         self.T1 = self.fmt["duration"]
         self.hold_accel = float(np.linalg.norm(M0[0] @ (self.meet_F + frame.c)))  # m/s^2
 
-        self.solvers = {}  # (phase, substeps) -> Solver
+        self.solvers = {}  # phase -> Solver
         self.phase, self.docked = "approach", False
         self.plan, self.plan_time, self.last_try = None, 0.0, -np.inf
         self.t_meet = self.t_docked = None
         self.solves, self.min_keepout = [], np.inf
 
-    def solver(self, substeps):
-        key = (self.phase, substeps)
-        if key not in self.solvers:
+    def solver(self):
+        if self.phase not in self.solvers:
             mode = "keepout" if self.phase == "approach" else "tube"
-            self.solvers[key] = Solver(MASS, U_MAX, mode, substeps)
-        return self.solvers[key]
+            self.solvers[self.phase] = Solver(MASS, U_MAX, mode)
+        return self.solvers[self.phase]
 
     # --- IPOPT, re-solved every REPLAN s -------------------------------------------
     def replan(self, t, x):
@@ -193,9 +190,8 @@ class Mission:
         dt = T / N
         node_t = t + dt * np.arange(N + 1)
         frame = TargetFrame(self.sc, self.data, self.data.orbit.R_eci, self.data.orbit.V_eci)
-        MW = frame.matrices(dt * np.arange(N) + dt / 2)
-        rate = max(np.linalg.norm(W) / (2 * np.sqrt(2)) for W in MW[1])  # |w| from [w]
-        substeps = max(1, int(np.ceil(rate * dt / MAX_STEP_ANGLE)))
+        Ms, Ws = frame.matrices(dt * np.arange(N) + dt / 2)
+        steps = [discretize(Mk, Wk, frame.c, dt, MASS) for Mk, Wk in zip(Ms, Ws)]
         same = self.plan is not None and self.plan["phase"] == self.phase
         if same:  # warm start: the last plan, shifted to now (F is target-fixed)
             xg = interp(node_t, self.plan["t"] + self.plan_time, self.plan["x"])
@@ -219,10 +215,11 @@ class Mission:
         else:
             xf = np.r_[np.zeros(3), -DOCK_SPEED * self.axis_F]
             a, b, r = np.zeros(3), self.axis_F, TUBE
-        sol = self.solver(substeps).solve(x, xf, T, MW, frame.c, a, b, r, (xg, ug))
+        sol = self.solver().solve(x, xf, T, steps, a, b, r, (xg, ug))
         self.solves.append(dict(t=t, phase=self.phase, success=sol["success"], fuel=sol["fuel"],
-                                solve_time=sol["solve_time"], substeps=substeps))
+                                solve_time=sol["solve_time"]))
         if sol["success"] or not same:
+            sol.update(M=Ms, W=Ws, c=frame.c, frame=frame, t0=t)
             sol["t_fine"], sol["x_fine"] = dense(sol)
             self.plan, self.plan_time = dict(sol, phase=self.phase), t
 
@@ -259,9 +256,10 @@ class Mission:
         e = att_error(Rt, Rc)
         w_b = Rc.T @ wc
         tau = -sc.J @ (ATT_WN**2 * (Rc.T @ e) + 2 * ATT_WN * (Rc.T @ (wc - wt))) \
-            + np.cross(w_b, sc.J @ w_b)
-        self.last = dict(p=s["p"], pt=s["pt"], F=F, sep=sep, att=att)
-        return np.r_[np.clip(Rc.T @ F, -THRUST_MAX, THRUST_MAX), np.clip(tau, -TORQUE_MAX, TORQUE_MAX)]
+            + cross(w_b, sc.J @ w_b)
+        self.last = dict(p=s["p"], pt=s["pt"], Rt=Rt, Rc=Rc, F=F, sep=sep, att=att,
+                         vrel=vrel, closing=-(x[:3] @ x[3:]) / max(sep, 1e-9))
+        return np.concatenate((np.clip(Rc.T @ F, -THRUST_MAX, THRUST_MAX), np.clip(tau, -TORQUE_MAX, TORQUE_MAX)))
 
 
 def run(ms):
@@ -295,8 +293,7 @@ def summary(ms, dv, dv_l1, wall):
         s = [x for x in ms.solves if x["phase"] == name]
         if s:
             print(f"IPOPT {name:9s}  {len(s)} solves, {sum(x['success'] for x in s)} converged, "
-                  f"mean {np.mean([x['solve_time'] for x in s]):.2f} s, "
-                  f"{max(x['substeps'] for x in s)} RK4 steps/interval; "
+                  f"mean {np.mean([x['solve_time'] for x in s]):.2f} s; "
                   f"first plan {s[0]['fuel']:.3f} m/s")
     print(f"keep-out kept    closest sphere gap on the approach {ms.min_keepout:.2f} m")
     if ms.t_meet is not None:
@@ -311,29 +308,148 @@ def summary(ms, dv, dv_l1, wall):
     print("=" * 76)
 
 
-def view(ms, speed=25.0):
-    """Live 3D view in the browser (mjorbit viewer). Speed buttons in the panel."""
+class Overlay:
+    """Draws, on the viewer's scene, everything that lives in the target port
+    frame F mapped to world with the current target pose (so it turns with it):
+
+    * current IPOPT plan (dense reference): yellow; its nodes: small dots
+    * FMT* warm start: thin cyan polyline (approach only)
+    * keep-out: target sphere (red) and chaser sphere (blue), wireframe
+    * meet point (green), docking axis and the 1 m final-approach tube (green)
+    * sidebar readout: phase, delta-v, separation, attitude, solves, hold load
+    """
+
+    def __init__(self, viewer, ms):
+        self.v, self.ms, self.server = viewer, ms, viewer.server
+        self._h = {}
+        self.readout = self.server.gui.add_markdown("**phase** = approach")
+        self._plan_id = None
+
+    def _render(self, pts):
+        rot, tr = self.v._world_transform()
+        pts = np.asarray(pts, float)
+        if rot is not None:
+            pts = pts @ np.asarray(rot).T
+        if tr is not None:
+            pts = pts + tr
+        return (self.v._local_scene_scale * pts).astype(np.float32)
+
+    def _set(self, name, factory):
+        old = self._h.pop(name, None)
+        if old is not None:
+            old.remove()
+        if factory is not None:
+            self._h[name] = factory()
+
+    def _segs(self, name, pts, color, width):
+        P = self._render(pts)
+        segs = np.stack([P[:-1], P[1:]], axis=1)
+        self._set(name, lambda: self.server.scene.add_line_segments(
+            f"/local_scene/dock/{name}", segs, colors=color, line_width=width))
+
+    def update(self, dv, dv_l1):
+        ms, sc, L = self.ms, self.ms.sc, getattr(self.ms, "last", None)
+        if L is None:
+            return
+        Rt, pt, Rc, p = L["Rt"], L["pt"], L["Rc"], L["p"]
+
+        def world(rF):  # F -> world
+            return pt + np.asarray(rF) @ Rt.T
+
+        k = self.v._local_scene_scale
+        ct = self._render(world(self.ms.c_t_F[None]))[0]
+        cc = self._render((p + Rc @ sc.c_body)[None])[0]
+        self._set("target_sphere", lambda: self.server.scene.add_icosphere(
+            "/local_scene/dock/target_sphere", radius=(sc.R_t + SAFETY) * k, color=(230, 80, 80),
+            wireframe=True, opacity=0.25, position=tuple(ct)))
+        self._set("chaser_sphere", lambda: self.server.scene.add_icosphere(
+            "/local_scene/dock/chaser_sphere", radius=sc.R_c * k, color=(80, 140, 230),
+            wireframe=True, opacity=0.25, position=tuple(cc)))
+        meet = self._render(world(ms.meet_F[None]))[0]
+        self._set("meet", lambda: self.server.scene.add_icosphere(
+            "/local_scene/dock/meet", radius=0.4 * k, color=(60, 220, 90), position=tuple(meet)))
+        # docking axis + tube: 4 lines along the axis at TUBE off it, and rings
+        a = ms.axis_F
+        e1 = np.cross(a, [0.0, 0.0, 1.0] if abs(a[2]) < 0.9 else [0.0, 1.0, 0.0])
+        e1 /= np.linalg.norm(e1)
+        e2 = np.cross(a, e1)
+        s = np.linspace(0.0, MEET, 2)
+        lines = [np.outer(s, a)]
+        ang = np.linspace(0, 2 * np.pi, 25)
+        ring = TUBE * (np.outer(np.cos(ang), e1) + np.outer(np.sin(ang), e2))
+        for th in np.linspace(0, 2 * np.pi, 4, endpoint=False):
+            off = TUBE * (np.cos(th) * e1 + np.sin(th) * e2)
+            lines.append(np.outer(s, a) + off)
+        segs = [np.stack([L_[:-1], L_[1:]], 1) for L_ in lines]
+        for d_ in (0.0, MEET / 2, MEET):
+            R_ = ring + d_ * a
+            segs.append(np.stack([R_[:-1], R_[1:]], 1))
+        segs = np.concatenate(segs)
+        flat = self._render(world(segs.reshape(-1, 3))).reshape(-1, 2, 3)
+        self._set("tube", lambda: self.server.scene.add_line_segments(
+            "/local_scene/dock/tube", flat, colors=(60, 220, 90), line_width=1.0))
+        # plans
+        plan = ms.plan
+        if plan is not None and not ms.docked:
+            self._segs("plan", world(plan["x_fine"][:, :3]), (255, 200, 0), 3.0)
+        else:
+            self._set("plan", None)
+        if ms.phase == "approach":
+            self._segs("fmt", world(ms.fmt["x"][:, :3]), (0, 200, 230), 1.0)
+        else:
+            self._set("fmt", None)
+
+        a_max = U_MAX / MASS
+        n_ok = sum(x["success"] for x in ms.solves)
+        last = ms.solves[-1]["solve_time"] if ms.solves else 0.0
+        phase = "DOCKED" if ms.docked else ("final approach" if ms.phase == "final" else "approach")
+        self.readout.content = (
+            f"**{ms.label}**  \n"
+            f"**phase** = {phase}  \n"
+            f"**delta-v** = {dv:.3f} m/s (per-axis {dv_l1:.3f})  \n"
+            f"**separation** = {L['sep']:.2f} m  \n"
+            f"**closing speed** = {L['closing']:.3f} m/s  \n"
+            f"**attitude error** = {L['att']:.2f} deg  \n"
+            f"**thrust** = {np.linalg.norm(L['F']):.0f} N  \n"
+            f"**IPOPT** = {n_ok}/{len(ms.solves)} converged, last {last:.2f} s  \n"
+            f"**closest keep-out gap** = {ms.min_keepout:.2f} m  \n"
+            f"**meet-point hold** = {100 * ms.hold_accel / a_max:.0f}% of authority"
+        )
+
+
+def view(ms, speed=25.0, port=8080):
+    """Live 3D view in the browser (mjorbit viewer) with the plan overlays."""
     from viewer import MjOrbitViewer
     from viewer.viewer import _SPEED_OPTIONS
 
     # No camera tracking: the target body origin is off its CoM, so it circles as
     # the target turns, and the tracker would keep overwriting the camera.
-    v = MjOrbitViewer(ms.model, ms.data, port=8080, show_earth=True, show_axes=True,
+    v = MjOrbitViewer(ms.model, ms.data, port=port, show_earth=True, show_axes=True,
                       track_body="target", track_camera=False, camera_distance=50000.0,
                       render_frame="eci")
     v.set_local_scene_scale(250.0)
     v._speed_index = min(range(len(_SPEED_OPTIONS)), key=lambda i: abs(_SPEED_OPTIONS[i] - speed))
     v._speed = _SPEED_OPTIONS[v._speed_index]
     v._speed_md.content = v._speed_markdown()
-    print("Open http://localhost:8080 in your browser (Ctrl+C here to stop). Don't press Reset.")
+    overlay = Overlay(v, ms)
+    print(f"Open http://localhost:{port} in your browser (Ctrl+C here to stop). Don't press Reset.")
     said = set()
+    acc = dict(dv=0.0, l1=0.0, drawn=-np.inf, t=None)
 
     def step(data, t):
         ctrl = ms(data.time)
+        if acc["t"] is not None:  # previous step's thrust over the elapsed time
+            h = data.time - acc["t"]
+            acc["dv"] += np.linalg.norm(acc["u"]) * h / MASS
+            acc["l1"] += np.abs(acc["u"]).sum() * h / MASS
+        acc["t"], acc["u"] = data.time, ctrl[:3].copy()
+        if data.time - acc["drawn"] >= 1.0:
+            acc["drawn"] = data.time
+            overlay.update(acc["dv"], acc["l1"])
         for name, when in (("meet point reached, final approach", ms.t_meet), ("DOCKED", ms.t_docked)):
             if when is not None and name not in said:
                 said.add(name)
-                print(f"t = {when:6.0f} s  {name}", flush=True)
+                print(f"t = {when:6.0f} s  {name}  (delta-v so far {acc['dv']:.3f} m/s)", flush=True)
         return ctrl
 
     v.run(duration=None, action_fn=step)
@@ -346,13 +462,14 @@ def main():
     ap.add_argument("--spin", type=float, default=SPIN, help="target roll rate (deg/s)")
     ap.add_argument("--tumble", type=float, nargs=3, metavar=("WX", "WY", "WZ"),
                     help="target angular velocity, body axes (deg/s); overrides --spin")
-    ap.add_argument("--viewer", action="store_true", help="live 3D view at http://localhost:8080")
+    ap.add_argument("--viewer", action="store_true", help="live 3D view at http://localhost:PORT")
     ap.add_argument("--speed", type=float, default=25.0, help="viewer start speed (x real time)")
+    ap.add_argument("--port", type=int, default=8080, help="viewer port")
     args = ap.parse_args()
 
     ms = Mission(np.asarray(args.start, float), args.spin, args.tumble)
     if args.viewer:
-        view(ms, args.speed)
+        view(ms, args.speed, args.port)
         return
     tic = time.perf_counter()
     dv, dv_l1 = run(ms)

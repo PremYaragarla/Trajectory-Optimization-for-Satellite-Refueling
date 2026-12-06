@@ -12,7 +12,7 @@ pixi run python examples/Project/soyuz_roll_pipeline.py --spin 3     # headless 
 pixi run python examples/Project/soyuz_roll_pipeline.py --viewer --spin 3 [--port 8091]
 pixi run python examples/Project/soyuz_roll_pipeline.py --compare    # vs MPPI alone, 0-10 deg/s
 pixi run python examples/Project/rendezvous_planner/run.py           # planner + viewer
-pixi run python examples/Project/rotating_dock/dock.py --tumble 1 0.5 0.5
+pixi run python examples/Project/rotating_dock/dock.py --tumble 1 0.5 0.5 [--viewer --port 8091]
 ```
 
 | Path | Contents |

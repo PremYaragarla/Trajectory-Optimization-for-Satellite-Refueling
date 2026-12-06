@@ -8,9 +8,11 @@ Copy of final_docking's soyuz_roll_ipopt.py, planned in the target port frame F
   control   u = u+ - u- (N, F axes), 0 <= u+, u- <= U_MAX per axis. U_MAX =
             400/sqrt(3) N, so the thrust fits the +-400 N body thrusters at any attitude
   dynamics  r'' = M_k (r + c) + W_k r' + u / m   (frame.py: CW gravity gradient
-            seen in F + the frame's rotation), M, W and u constant per interval,
-            RK4 with `substeps` steps per interval (the steps must resolve the
-            rotation: |w| h <~ 0.2 rad, see Mission.replan)
+            seen in F + the frame's rotation), M, W and u constant per interval.
+            Each interval is then linear, so its exact step x+ = Phi x + Gam u + g
+            (frame.discretize, computed outside the NLP) is the constraint: exact
+            at any spin rate, and much lighter than integrating inside IPOPT
+            (final_docking: one RK4 step per interval)
   cost      fuel = sum dt |u+ + u-|_1 / m   (delta-v, m/s)
   s.t.      x_0 = measured state,  x_N = goal state,  and on every node one of
     "keepout" (approach):  |p_k + c - c_t| >= R            (keep-out spheres)
@@ -29,32 +31,20 @@ N = 40  # shooting intervals
 
 
 class Solver:
-    def __init__(self, mass, u_max, mode, substeps=1):
+    def __init__(self, mass, u_max, mode):
         """mode: "keepout" or "tube" (see the module docstring)."""
-        self.m, self.mode, self.u_max, self.substeps = mass, mode, u_max, substeps
+        self.m, self.mode, self.u_max = mass, mode, u_max
         opti = ca.Opti()
         X = opti.variable(6, N + 1)
         Up, Um = opti.variable(3, N), opti.variable(3, N)
         U = Up - Um
         P = dict(x0=opti.parameter(6), xf=opti.parameter(6), dt=opti.parameter(),
                  a=opti.parameter(3), b=opti.parameter(3), r=opti.parameter())
-        M = [opti.parameter(3, 3) for _ in range(N)]
-        W = [opti.parameter(3, 3) for _ in range(N)]
-        c = opti.parameter(3)
-
-        def f(x, u, k):
-            return ca.vertcat(x[3:6], M[k] @ (x[0:3] + c) + W[k] @ x[3:6] + u / mass)
-
-        h = P["dt"] / substeps
-        for k in range(N):  # `substeps` RK4 steps = next node
-            x, u = X[:, k], U[:, k]
-            for _ in range(substeps):
-                k1 = f(x, u, k)
-                k2 = f(x + h / 2 * k1, u, k)
-                k3 = f(x + h / 2 * k2, u, k)
-                k4 = f(x + h * k3, u, k)
-                x = x + h / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
-            opti.subject_to(X[:, k + 1] == x)
+        Phi = [opti.parameter(6, 6) for _ in range(N)]
+        Gam = [opti.parameter(6, 3) for _ in range(N)]
+        g = [opti.parameter(6) for _ in range(N)]
+        for k in range(N):  # exact step = next node
+            opti.subject_to(X[:, k + 1] == Phi[k] @ X[:, k] + Gam[k] @ U[:, k] + g[k])
         opti.subject_to(X[:, 0] == P["x0"])
         opti.subject_to(X[:, N] == P["xf"])
         opti.subject_to(opti.bounded(0, ca.vec(Up), u_max))
@@ -74,17 +64,17 @@ class Solver:
         opti.solver("ipopt", {"print_time": False, "ipopt.print_level": 0, "ipopt.sb": "yes",
                               "ipopt.max_iter": 500, "ipopt.tol": 1e-6})
         self.opti, self.X, self.Up, self.Um, self.U, self.P = opti, X, Up, Um, U, P
-        self.M, self.W, self.c = M, W, c
+        self.Phi, self.Gam, self.g = Phi, Gam, g
 
-    def solve(self, x0, xf, T, MW, c, a, b, r, guess):
-        """Plan T s from x0 to xf. MW = (M, W): N matrices each (frame.py, one per
-        interval); c: target port relative to its CoM (F). a, b, r: constraint data
-        (see __init__). guess = (x (N+1, 6), u (N, 3))."""
+    def solve(self, x0, xf, T, steps, a, b, r, guess):
+        """Plan T s from x0 to xf. steps: N (Phi, Gam, g) exact interval steps
+        (frame.discretize). a, b, r: constraint data (see __init__).
+        guess = (x (N+1, 6), u (N, 3))."""
         o, P = self.opti, self.P
-        for Mk, Wk, vm, vw in zip(self.M, self.W, *MW):
-            o.set_value(Mk, vm)
-            o.set_value(Wk, vw)
-        o.set_value(self.c, c)
+        for k, (Ph, Ga, gk) in enumerate(steps):
+            o.set_value(self.Phi[k], Ph)
+            o.set_value(self.Gam[k], Ga)
+            o.set_value(self.g[k], gk)
         for key, val in (("x0", x0), ("xf", xf), ("dt", T / N), ("a", a), ("b", b), ("r", r)):
             o.set_value(P[key], val)
         xg, ug = guess
@@ -99,5 +89,5 @@ class Solver:
         except RuntimeError:  # not converged: keep the last iterate
             ok, get = False, o.debug.value
         return dict(t=np.linspace(0, T, N + 1), x=np.asarray(get(self.X)).T, u=np.asarray(get(self.U)).T,
-                    M=MW[0], W=MW[1], c=np.asarray(c, float), fuel=float(get(self.fuel)), success=ok, iterations=o.stats()["iter_count"],
+                    fuel=float(get(self.fuel)), success=ok, iterations=o.stats()["iter_count"],
                     solve_time=time.perf_counter() - tic)
