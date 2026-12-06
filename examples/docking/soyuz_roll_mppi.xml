@@ -1,0 +1,69 @@
+<mujoco model="soyuz_roll_mppi">
+  <!-- The final_docking scene (soyuz_roll_scene.py there): two Soyuz on a 400 km
+       orbit, the target rolling about its docking axis (its CoM is on that axis),
+       chaser port spawned at (-40, -70, 5) m, docked attitude from the start.
+       Body, site and sensor names follow collision_avoidance.xml so its MPPI /
+       PD / docking controller runs unchanged: the TARGET Soyuz is "iss_main"
+       and the CHASER Soyuz is "soyuz". Differences from final_docking: the
+       thrusters are world-frame (refsite) at +-400/sqrt(3) N per axis (the box
+       final_docking's IPOPT plans in, which fits the +-400 N body thrusters at
+       any attitude), and the relative-motion sensors below. -->
+  <compiler angle="radian"/>
+  <option timestep="0.01" gravity="0 0 0" integrator="implicitfast">
+    <flag contact="disable"/>
+  </option>
+  <asset>
+    <model name="soyuz_model" file="assets/Soyuz/Soyuz_lowpoly/Soyuz_lowpoly.xml"/>
+  </asset>
+  <worldbody>
+    <site name="world_ref" pos="0 0 0" size="0.01"/>
+    <!-- Target: CoM at (0, 0.2358, -0.067), port at x = 4.2, docking axis +x. -->
+    <body name="iss_main" pos="-1.5 0 0">
+      <freejoint name="iss_free"/>
+      <inertial pos="1.5 0.2358 -0.067" mass="7000" diaginertia="1.0e4 3.0e4 3.0e4"/>
+      <attach model="soyuz_model" body="Soyuz_lowpoly" prefix="target_"/>
+      <!-- Port frame: x points into the target (approach along -x), as in
+           collision_avoidance.xml. -->
+      <body name="iss_dock_port" pos="5.7 0.2358 -0.067" quat="0 0 0 1">
+        <site name="iss_dock_site" size="0.2" rgba="1 0 0 1"/>
+      </body>
+    </body>
+    <!-- Chaser: port (= CoM) at (-40, -70, 5), body turned 180 deg about z
+         (port frame = target port frame, the docked attitude). -->
+    <body name="soyuz" pos="-34.7733 -69.7642 5.067" quat="0 0 0 1">
+      <freejoint name="soyuz_free"/>
+      <inertial pos="5.2267 0.2358 -0.067" mass="7000" diaginertia="1.0e4 3.0e4 3.0e4"/>
+      <attach model="soyuz_model" body="Soyuz_lowpoly" prefix="chaser_"/>
+      <site name="soyuz_com" pos="5.2267 0.2358 -0.067" size="0.1"/>
+      <body name="soyuz_dock_port" pos="5.2267 0.2358 -0.067">
+        <site name="soyuz_dock_site" size="0.2" rgba="0 1 0 1"/>
+      </body>
+    </body>
+  </worldbody>
+  <actuator>
+    <motor name="thrust_x" site="soyuz_com" refsite="world_ref" gear="1 0 0 0 0 0"
+           ctrlrange="-230.94 230.94" ctrllimited="true"/>
+    <motor name="thrust_y" site="soyuz_com" refsite="world_ref" gear="0 1 0 0 0 0"
+           ctrlrange="-230.94 230.94" ctrllimited="true"/>
+    <motor name="thrust_z" site="soyuz_com" refsite="world_ref" gear="0 0 1 0 0 0"
+           ctrlrange="-230.94 230.94" ctrllimited="true"/>
+    <motor name="wheel_x" site="soyuz_com" gear="0 0 0 1 0 0" ctrlrange="-150 150" ctrllimited="true"/>
+    <motor name="wheel_y" site="soyuz_com" gear="0 0 0 0 1 0" ctrlrange="-150 150" ctrllimited="true"/>
+    <motor name="wheel_z" site="soyuz_com" gear="0 0 0 0 0 1" ctrlrange="-150 150" ctrllimited="true"/>
+  </actuator>
+  <sensor>
+    <framepos name="iss_com_pos" objtype="body" objname="iss_main"/>
+    <framepos name="iss_port_pos" objtype="site" objname="iss_dock_site"/>
+    <framequat name="iss_port_quat" objtype="site" objname="iss_dock_site"/>
+    <framepos name="soyuz_port_pos" objtype="site" objname="soyuz_dock_site"/>
+    <framequat name="soyuz_port_quat" objtype="site" objname="soyuz_dock_site"/>
+    <framepos name="soyuz_port_rel" objtype="site" objname="soyuz_dock_site"
+              reftype="site" refname="iss_dock_site"/>
+    <framequat name="soyuz_port_relquat" objtype="site" objname="soyuz_dock_site"
+               reftype="site" refname="iss_dock_site"/>
+    <framelinvel name="soyuz_port_relvel" objtype="site" objname="soyuz_dock_site"
+                 reftype="site" refname="iss_dock_site"/>
+    <frameangvel name="soyuz_rate" objtype="site" objname="soyuz_dock_site"
+                 reftype="site" refname="iss_dock_site"/>
+  </sensor>
+</mujoco>

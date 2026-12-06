@@ -14,7 +14,8 @@ Cost    fuel = dt * sum |u_i| / m (delta-v, m/s), exact via u = Up - Um, Up, Um 
 Limits  |u_i| <= THRUST_MAX / sqrt(3) per world axis (<= THRUST_MAX per body
         axis for any attitude); x_N = xf.
 Obstacles (either or both):
-    keep_out: |r_k| >= keep_out (a sphere at the port; the baseline)
+    keep_out: |r_k| >= keep_out (a sphere at the port; the baseline), or with
+        keep_out_com=True |r_k + c| >= keep_out (a sphere at the target CoM)
     n_planes > 0: corridor planes  Pn[k] r >= Pb[k] - slack  for nodes k and k+1,
         and a trust box |r_k - Ref_k| <= TRUST_RADIUS / sqrt(3) per axis.
 """
@@ -65,7 +66,7 @@ def dense(t, x, u, M, W, c):
 
 
 class TrajectorySolver:
-    def __init__(self, n_planes=0, keep_out=None, N=N_NODES):
+    def __init__(self, n_planes=0, keep_out=None, N=N_NODES, keep_out_com=False):
         self.N, self.n_planes = N, n_planes
         fmax = THRUST_MAX / np.sqrt(3)
         opti = ca.Opti()
@@ -92,7 +93,8 @@ class TrajectorySolver:
         opti.subject_to(opti.bounded(0, ca.vec(Um), fmax))
         if keep_out is not None:
             for k in range(1, N + 1):
-                opti.subject_to(ca.sumsqr(X[0:3, k]) >= keep_out**2)
+                r = X[0:3, k] + c if keep_out_com else X[0:3, k]
+                opti.subject_to(ca.sumsqr(r) >= keep_out**2)
         opti.subject_to(X[:, N] == xf)
         self.fuel = dt * ca.sum1(ca.vec(Up + Um)) / MASS
         cost = self.fuel
