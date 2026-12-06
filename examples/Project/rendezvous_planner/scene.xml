@@ -1,0 +1,48 @@
+<!-- ISS (target) + Soyuz (chaser) for the rendezvous planner. Same bodies, masses,
+     ports and actuators as ../collision_avoidance.xml; the ISS collision geometry
+     is the 97 CoACD convex pieces in ../coacd/iss_coacd/ (made by ../coacd/make_coacd.py).
+     Units: m, kg, s. Contact is off: collisions are only queried, never simulated. -->
+<mujoco model="rendezvous">
+  <compiler angle="radian"/>
+  <option timestep="0.01" gravity="0 0 0" integrator="implicitfast">
+    <flag contact="disable"/>
+  </option>
+
+  <asset>
+    <model name="iss_model" file="../coacd/iss_coacd/ISS_coacd.xml"/>
+    <model name="soyuz_model" file="../../docking/assets/Soyuz/Soyuz_lowpoly/Soyuz_lowpoly.xml"/>
+  </asset>
+
+  <worldbody>
+    <body name="iss_main" pos="0 0 0" quat="0.7071 0 0 -0.7071">
+      <freejoint name="iss_free"/>
+      <inertial pos="0 0 0" mass="420000" diaginertia="1.4e8 1.0e8 2.0e8"/>
+      <attach model="iss_model" body="ISS_coacd" prefix="iss_"/>
+      <!-- Docking port; the docking axis points out of it along the site's -x. -->
+      <body name="iss_dock_port" pos="-45.931 0.0 0.0">
+        <site name="iss_dock_site" size="0.2" rgba="0 1 0 1"/>
+      </body>
+    </body>
+
+    <body name="soyuz" pos="-15 -80.0 3.0" quat="0.606 0.214 0 -0.766">
+      <freejoint name="soyuz_free"/>
+      <!-- CoM on the docking port, so thrust moves the port with no torque. -->
+      <inertial pos="5.2267 0.2358 -0.067" mass="7000" diaginertia="1.0e4 3.0e4 3.0e4"/>
+      <attach model="soyuz_model" body="Soyuz_lowpoly" prefix="soyuz_"/>
+      <site name="soyuz_com" pos="5.2267 0.2358 -0.067" size="0.1"/>
+      <body name="soyuz_dock_port" pos="5.2267 0.2358 -0.067">
+        <site name="soyuz_dock_site" size="0.2" rgba="0 1 0 1"/>
+      </body>
+    </body>
+  </worldbody>
+
+  <!-- Body-frame thrust (N) and torque (N*m) at the CoM: ctrl = [F_body, tau_body]. -->
+  <actuator>
+    <motor name="thrust_x" site="soyuz_com" gear="1 0 0 0 0 0" ctrlrange="-400 400"/>
+    <motor name="thrust_y" site="soyuz_com" gear="0 1 0 0 0 0" ctrlrange="-400 400"/>
+    <motor name="thrust_z" site="soyuz_com" gear="0 0 1 0 0 0" ctrlrange="-400 400"/>
+    <motor name="torque_x" site="soyuz_com" gear="0 0 0 1 0 0" ctrlrange="-150 150"/>
+    <motor name="torque_y" site="soyuz_com" gear="0 0 0 0 1 0" ctrlrange="-150 150"/>
+    <motor name="torque_z" site="soyuz_com" gear="0 0 0 0 0 1" ctrlrange="-150 150"/>
+  </actuator>
+</mujoco>

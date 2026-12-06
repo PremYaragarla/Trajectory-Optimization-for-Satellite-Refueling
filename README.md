@@ -18,7 +18,7 @@ actuators, and parallel rollouts for control and learning.
 
 This repository is a fork of [johnzhang3/mjorbit](https://github.com/johnzhang3/mjorbit)
 (Apache-2.0, see [LICENSE](LICENSE) and [NOTICE](NOTICE)) used for
-sampling-based trajectory optimization of a chaser spacecraft approaching and
+trajectory optimization of a chaser spacecraft approaching and
 docking with a target, as a testbed for on-orbit refueling. Everything below
 this section is upstream mjorbit documentation and still applies.
 
@@ -26,31 +26,24 @@ this section is upstream mjorbit documentation and still applies.
 git clone https://github.com/PremYaragarla/Trajectory-Optimization-for-Satellite-Refueling.git
 cd Trajectory-Optimization-for-Satellite-Refueling
 pixi install                      # all dependencies are pinned in pixi.toml / pixi.lock
-pixi run python examples/docking/docking_template.py
+pixi run python examples/Project/collision_avoidance.py
 ```
 
 Open the printed URL (normally **http://localhost:8080**; from WSL,
 `explorer.exe http://localhost:8080`).
 
-The work lives in [`examples/docking/`](examples/docking/):
+The work lives in [`examples/Project/`](examples/Project/) (see its
+[README](examples/Project/README.md)). The scenes reuse the upstream ISS and
+Soyuz meshes in `examples/docking/assets/`.
 
-| File | What it does |
+| Path | What it does |
 |---|---|
-| `docking_template.py` | Receding-horizon MPPI that flies the Soyuz port to a hold point off the ISS port. Rollouts use a coarse-timestep copy of the model (`PLANNER_TIMESTEP`); any sample whose convex collision hulls overlap the ISS within the horizon gets `COLLISION_COST`. The viewer draws the plan, the best sampled rollouts, and a live clearance readout. Settings are constants at the top of the file. |
-| `docking_template_holdpoint.py` | Hold-point controller built on mjorbit's spline-knot `MppiPlanner`. |
-| `main_mppi_cone.py` | Full port-to-port docking with `MppiPlanner` and an approach-cone cost (headless or `--viewer`). |
-| `iss_explicit.xml` | ISS + Soyuz scene: masses, ports, actuators, sensors. The Soyuz initial pose is the `pos`/`quat` of the `soyuz` body. |
-| `straight_dock_sim.py` | Two identical Soyuz, not spinning: the chaser flies straight in from 30 m and docks with a passive target. Receding-horizon CasADi + IPOPT plan with PD tracking in between; checks hull overlap with `collision_avoidance.hulls_overlap` (headless summary, `--plot`, or `--viewer`). |
-| `straight_dock_solver.py` | `DockingSolver`: minimum-fuel translational docking, direct multiple shooting, Clohessy-Wiltshire dynamics in the world axes, approach cone, soft-contact terminal condition. |
-| `straight_dock.xml` | Scene for the two above: target and chaser Soyuz nose to nose, chaser RCS only. |
-| `align_approach_sim.py` | Second step: the target is turned 90° (port facing −y) and the chaser starts 100 m away, off-axis, pointing −x. It flies to a hold point 30 m out on the docking axis (keep-out sphere, `DockingSolver` with a hold-point end state) while turning to face the port, holds there, then approaches and docks. Attitude is a PD on the reaction wheels. Same `--plot` / `--viewer` options. |
-| `align_approach.xml` | Scene for `align_approach_sim.py`. |
-
-Known limitations: collision checks use the convex hull of each mesh piece,
-and the meshes are split by material, not by shape, so the large ISS hulls
-include a lot of empty space and report overlaps where the visible meshes do
-not touch. From a start on the far side of the ISS the controller stalls
-behind the station, since nothing in the cost routes it around.
+| `collision_avoidance.py` | Soyuz → tumbling ISS. MPPI (fuel cost, keep-out sphere) to a hold point on the docking axis, hold, final approach along the turning axis, latch; PD attitude on the wheels; delta-v readout. Viewer or `--headless`. |
+| `soyuz_roll_pipeline.py` | FMT* warm start + IPOPT re-solved every 10 s in the target frame, MPPI within 1 m of the keep-out sphere, then hold/dock (final_docking's two-Soyuz scene). `--viewer`, `--compare`. |
+| `soyuz_roll_mppi.py` / `.xml` | That scene for the MPPI controller; MPPI alone, and `--compare` against final_docking. |
+| `rendezvous_planner/` | Collision-free minimum-fuel rendezvous to the ISS hold point: FMT* (or RRT) warm start, IPOPT with safe-corridor planes on the CoACD hulls, planned in the tumbling target's frame, flown in mjorbit. |
+| `rotating_dock/` | final_docking's FMT* + IPOPT mission, planned in the target's rotating frame so the target can roll or tumble about any axis (`--spin`, `--tumble WX WY WZ`). |
+| `coacd/` | CoACD convex decomposition of the ISS collision meshes (`make_coacd.py`) and the 97 generated pieces (`iss_coacd/`). |
 
 **Branches:** `main` holds shared, working code; each collaborator works on
 their own branch (e.g. `prem`) and merges into `main` via pull request. The

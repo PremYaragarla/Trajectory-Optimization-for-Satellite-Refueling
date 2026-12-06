@@ -1,0 +1,363 @@
+# ruff: noqa: E501  (long lines kept as in the final_docking original, for diffing)
+"""Soyuz docks with a rotating Soyuz: final_docking's mission planned in the target frame.
+
+Copy of final_docking's soyuz_roll_dock.py. The pipeline is the same; what
+changes is that everything is planned and tracked in the target port frame F
+(frame.py), so the target may roll about its docking axis (--spin) or tumble
+about any axis (--tumble):
+
+  0. setup     two Soyuz on a 400 km orbit (scene.py); the target turns
+  1. warm start  FMT* (fmt.py) in F from the chaser to the meet point, MEET m
+               out on the docking axis and at rest in F, outside the keep-out
+               spheres (both constant in F)
+  2. approach  IPOPT (ipopt.py, "keepout") re-solved every REPLAN s to reach
+               the meet point at T1, warm-started by FMT* and then by its last
+               plan. The chaser attitude follows the target port the whole
+               time, so its own keep-out sphere offset is constant in F too.
+  3. final     at the meet point: IPOPT ("tube") flies straight in, inside a
+               TUBE m tube around the docking axis, ending at the port at
+               DOCK_SPEED.
+  4. docked    when the ports meet within the latch envelope.
+
+Between solves the chaser follows the latest plan: planned thrust + PD on the
+planned state, in F. Each solve re-measures the target, re-predicts its
+rotation (torque-free Euler) and sizes the RK4 steps to the rotation.
+
+Holding still in F off the spin axis costs thrust: a point d m from the CoM
+needs w_perp^2 d of acceleration (w_perp: spin across the docking axis). The
+summary prints it against the thrust authority.
+
+    pixi run python examples/Project/rotating_dock/dock.py                     # 1 deg/s roll
+    pixi run python examples/Project/rotating_dock/dock.py --spin 10
+    pixi run python examples/Project/rotating_dock/dock.py --tumble 1 0.5 0.5  # deg/s, body axes
+    pixi run python examples/Project/rotating_dock/dock.py --viewer
+"""
+
+from __future__ import annotations
+
+import argparse
+import time
+
+import mujoco
+import numpy as np
+from fmt import FMT
+from frame import TargetFrame, relative_state
+from ipopt import N, Solver
+from scene import MASS, THRUST_MAX, TORQUE_MAX, Scene, orbit_model
+
+from mjorbit import OrbitInit, mjo_forward, mjo_step
+from mjorbit.constants import GM_EARTH, R_EARTH
+
+SIM_DT = 0.01  # s
+SPIN = 1.0  # deg/s, default target roll rate about the docking axis
+MEET = 20.0  # m, meet point distance from the target port, on the docking axis
+SAFETY = 2.0  # m, extra margin on the keep-out spheres
+REPLAN, LAST_REPLAN = 10.0, 20.0  # s between solves; no new solve with less time left
+FINAL_TIME = 300.0  # s, meet point -> port
+TUBE = 1.0  # m, tube radius around the docking axis (final approach)
+DOCK_SPEED = 0.05  # m/s, closing speed at contact
+ATT_WN = 0.1  # rad/s, attitude loop bandwidth (reaction wheels)
+LATCH = dict(sep=0.15, att=10.0, vel=0.2, rate=0.1)  # m, deg, m/s, rad/s
+U_MAX = THRUST_MAX / np.sqrt(3)  # N per F axis in IPOPT, fits the body box at any attitude
+MAX_STEP_ANGLE = 0.2  # rad, RK4 step in IPOPT: |w| h <= this
+
+
+def circular_orbit(alt_km=400.0, inc_deg=51.6):
+    r = R_EARTH + alt_km
+    v = np.sqrt(GM_EARTH / r)
+    i = np.radians(inc_deg)
+    return np.array([r, 0.0, 0.0]), v * np.array([0.0, np.cos(i), np.sin(i)])
+
+
+def att_error(R_ref, R):
+    """Rotation vector (rad, world frame) from R_ref to R."""
+    q, e = np.zeros(4), np.zeros(3)
+    mujoco.mju_mat2Quat(q, (R_ref.T @ R).ravel())
+    mujoco.mju_quat2Vel(e, q if q[0] >= 0 else -q, 1.0)
+    return R_ref @ e
+
+
+def interp(t, ts, xs):
+    """Linear interpolation of the rows of xs (len(ts), k) at times t."""
+    return np.stack([np.interp(t, ts, xs[:, i]) for i in range(xs.shape[1])], 1)
+
+
+DENSE_STEP = 0.5  # s, spacing of the tracking reference
+
+
+def dense(plan):
+    """The plan integrated from each node with that interval's thrust and model
+    (RK4, DENSE_STEP): the reference between nodes. final_docking extrapolates a
+    parabola from the node instead, which is fine in the world frame but drifts
+    in a turning frame (a coast there curves)."""
+    t, x, u, M, W, c = plan["t"], plan["x"], plan["u"], plan["M"], plan["W"], plan["c"]
+    ts, xs = [t[0]], [x[0]]
+    for k in range(len(u)):
+        n = max(1, int(np.ceil((t[k + 1] - t[k]) / DENSE_STEP)))
+        h, s = (t[k + 1] - t[k]) / n, x[k].copy()
+
+        def f(s, k=k):
+            return np.r_[s[3:], M[k] @ (s[:3] + c) + W[k] @ s[3:] + u[k] / MASS]
+
+        for i in range(n):
+            k1 = f(s)
+            k2 = f(s + h / 2 * k1)
+            k3 = f(s + h / 2 * k2)
+            k4 = f(s + h * k3)
+            s = s + h / 6 * (k1 + 2 * k2 + 2 * k3 + k4)
+            ts.append(t[k] + (i + 1) * h)
+            xs.append(s)
+    return np.array(ts), np.array(xs)
+
+
+def follow(plan, tau, x, goal, wn=0.2, zeta=1.0):
+    """Thrust in F tau s into `plan`: planned thrust + PD on the dense planned
+    state. After the plan: PD onto goal."""
+    t, dt = plan["t"], plan["t"][1] - plan["t"][0]
+    if tau >= t[-1]:
+        u, (p, v) = np.zeros(3), goal
+    else:
+        u = plan["u"][min(int(tau // dt), len(plan["u"]) - 1)]
+        ref = np.array([np.interp(tau, plan["t_fine"], plan["x_fine"][:, i]) for i in range(6)])
+        p, v = ref[:3], ref[3:]
+    return u + MASS * (wn**2 * (p - x[:3]) + 2 * zeta * wn * (v - x[3:]))
+
+
+class Mission:
+    def __init__(self, start, spin_deg_s=SPIN, tumble_deg_s=None):
+        # --- 0. setup -------------------------------------------------------------
+        self.sc = sc = Scene()
+        self.r_eci, self.v_eci = circular_orbit()
+        self.model = orbit_model(SIM_DT)
+        self.data = d = self.model.make_data(orbit=OrbitInit(R_eci=self.r_eci, V_eci=self.v_eci))
+        port_local = sc.m.body_pos[sc.m.body("chaser_port").id]
+        R0 = sc.R_port  # chaser port frame = target port frame (docked attitude)
+        q = np.zeros(4)
+        mujoco.mju_mat2Quat(q, R0.ravel())
+        d.qpos[sc.c_qpos:sc.c_qpos + 3] = np.asarray(start) - R0 @ port_local
+        d.qpos[sc.c_qpos + 3:sc.c_qpos + 7] = q
+        d.qvel[:] = 0.0
+        # Target rotation (body frame = world at t = 0): a roll about the docking axis,
+        # or any tumble; the CoM stays put.
+        if tumble_deg_s is None:
+            w = np.radians(spin_deg_s) * sc.axis
+            self.label = f"rolling {spin_deg_s:g} deg/s about its docking axis"
+        else:
+            w = np.radians(np.asarray(tumble_deg_s, float))
+            self.label = f"tumbling ({', '.join(f'{v:g}' for v in tumble_deg_s)}) deg/s"
+        origin = sc.d.xpos[sc.target_id]
+        d.qvel[sc.t_dof:sc.t_dof + 6] = np.r_[np.cross(w, origin - sc.com), w]
+        mjo_forward(self.model, d)
+        self.w0 = w
+
+        # Constant in F: docking axis, meet point, target sphere centre, chaser sphere offset.
+        self.axis_F = sc.R_port.T @ sc.axis  # (-1, 0, 0)
+        self.meet_F = MEET * self.axis_F
+        self.c_t_F = sc.R_port.T @ (sc.c_t - sc.port)
+        self.c_F = sc.c_body  # chaser port -> its sphere centre: body = F when aligned
+        self.R_keep = sc.R_t + sc.R_c + SAFETY
+
+        # --- 1. FMT* warm start (spin frozen at t = 0) ----------------------------------
+        frame = TargetFrame(sc, d, self.r_eci, self.v_eci)
+        M0, W0 = frame.matrices([0.0])
+        x0, _ = relative_state(sc, d)
+
+        def free(P):
+            return np.linalg.norm(P + self.c_F - self.c_t_F, axis=1) >= self.R_keep
+
+        self.fmt = FMT(M0[0], W0[0], frame.c, free).plan(x0, np.r_[self.meet_F, 0, 0, 0],
+                                                         self.c_t_F)
+        self.T1 = self.fmt["duration"]
+        self.hold_accel = float(np.linalg.norm(M0[0] @ (self.meet_F + frame.c)))  # m/s^2
+
+        self.solvers = {}  # (phase, substeps) -> Solver
+        self.phase, self.docked = "approach", False
+        self.plan, self.plan_time, self.last_try = None, 0.0, -np.inf
+        self.t_meet = self.t_docked = None
+        self.solves, self.min_keepout = [], np.inf
+
+    def solver(self, substeps):
+        key = (self.phase, substeps)
+        if key not in self.solvers:
+            mode = "keepout" if self.phase == "approach" else "tube"
+            self.solvers[key] = Solver(MASS, U_MAX, mode, substeps)
+        return self.solvers[key]
+
+    # --- IPOPT, re-solved every REPLAN s -------------------------------------------
+    def replan(self, t, x):
+        t_end = self.T1 if self.phase == "approach" else self.t_meet + FINAL_TIME
+        T = t_end - t
+        if T <= LAST_REPLAN or t - self.last_try < REPLAN - 1e-9:
+            return
+        self.last_try = t
+        dt = T / N
+        node_t = t + dt * np.arange(N + 1)
+        frame = TargetFrame(self.sc, self.data, self.data.orbit.R_eci, self.data.orbit.V_eci)
+        MW = frame.matrices(dt * np.arange(N) + dt / 2)
+        rate = max(np.linalg.norm(W) / (2 * np.sqrt(2)) for W in MW[1])  # |w| from [w]
+        substeps = max(1, int(np.ceil(rate * dt / MAX_STEP_ANGLE)))
+        same = self.plan is not None and self.plan["phase"] == self.phase
+        if same:  # warm start: the last plan, shifted to now (F is target-fixed)
+            xg = interp(node_t, self.plan["t"] + self.plan_time, self.plan["x"])
+            ug = interp(node_t[:-1] + dt / 2, self.plan["t"][:-1] + self.plan_time + self.plan["t"][1] / 2,
+                        self.plan["u"])
+        elif self.phase == "approach":  # warm start: FMT*, its impulses spread over one interval
+            xg = interp(node_t, self.fmt["t"], self.fmt["x"])
+            ug = np.zeros((N, 3))
+            for ti, dv in self.fmt["impulses"]:
+                k = min(int((ti - t) // dt), N - 1)
+                if k >= 0:
+                    ug[k] += MASS * dv / dt
+        else:  # warm start: straight line to the port
+            s = np.linspace(0, 1, N + 1)[:, None]
+            xg = np.hstack([x[:3] * (1 - s), np.tile(-x[:3] / T, (N + 1, 1))])
+            ug = np.zeros((N, 3))
+        xg[0] = x
+        if self.phase == "approach":
+            xf = np.r_[self.meet_F, 0, 0, 0]
+            a, b, r = self.c_F, self.c_t_F, self.R_keep
+        else:
+            xf = np.r_[np.zeros(3), -DOCK_SPEED * self.axis_F]
+            a, b, r = np.zeros(3), self.axis_F, TUBE
+        sol = self.solver(substeps).solve(x, xf, T, MW, frame.c, a, b, r, (xg, ug))
+        self.solves.append(dict(t=t, phase=self.phase, success=sol["success"], fuel=sol["fuel"],
+                                solve_time=sol["solve_time"], substeps=substeps))
+        if sol["success"] or not same:
+            sol["t_fine"], sol["x_fine"] = dense(sol)
+            self.plan, self.plan_time = dict(sol, phase=self.phase), t
+
+    # --- controller, called every simulation step ----------------------------------
+    def __call__(self, t):
+        sc, d = self.sc, self.data
+        x, s = relative_state(sc, d)
+        Rt, Rc, wc, wt = s["Rt"], s["Rc"], s["wc"], s["wt"]
+        sep, rate = np.linalg.norm(x[:3]), np.linalg.norm(wc - wt)
+        att = np.degrees(np.linalg.norm(att_error(Rt, Rc)))
+        vrel = np.linalg.norm(s["v"] - s["vt"])
+
+        if self.phase == "approach":
+            c_t = s["pt"] + Rt @ self.c_t_F
+            self.min_keepout = min(self.min_keepout,
+                                   np.linalg.norm(s["p"] + Rc @ sc.c_body - c_t) - sc.R_t - sc.R_c)
+            if t >= self.T1 and np.linalg.norm(x[:3] - self.meet_F) < 1.0 \
+                    and np.linalg.norm(x[3:]) < 0.05:
+                self.phase, self.t_meet = "final", t  # 3. final approach
+        elif not self.docked and sep <= LATCH["sep"] and att <= LATCH["att"] \
+                and vrel <= LATCH["vel"] and rate <= LATCH["rate"]:
+            self.docked, self.t_docked = True, t
+            self.latch = dict(sep=sep, att=att, vel=vrel, rate=rate)
+
+        if self.docked:  # hold the ports together (world PD, as final_docking)
+            F = MASS * (0.04 * (s["pt"] - s["p"]) + 0.4 * (s["vt"] - s["v"]))
+        else:
+            self.replan(t, x)
+            goal = (self.meet_F, np.zeros(3)) if self.phase == "approach" else (np.zeros(3),
+                                                                                np.zeros(3))
+            F = Rt @ follow(self.plan, t - self.plan_time, x, goal)
+
+        # Attitude: follow the target port the whole time (turning with it).
+        e = att_error(Rt, Rc)
+        w_b = Rc.T @ wc
+        tau = -sc.J @ (ATT_WN**2 * (Rc.T @ e) + 2 * ATT_WN * (Rc.T @ (wc - wt))) \
+            + np.cross(w_b, sc.J @ w_b)
+        self.last = dict(p=s["p"], pt=s["pt"], F=F, sep=sep, att=att)
+        return np.r_[np.clip(Rc.T @ F, -THRUST_MAX, THRUST_MAX), np.clip(tau, -TORQUE_MAX, TORQUE_MAX)]
+
+
+def run(ms):
+    """Fly the mission; returns (delta-v |F| dt / m, per-axis delta-v), m/s."""
+    dv = dv_l1 = 0.0
+    t_stop = ms.T1 + FINAL_TIME + 300.0
+    while ms.data.time < t_stop:
+        ctrl = ms(ms.data.time)
+        ms.data.ctrl[:] = ctrl
+        mjo_step(ms.model, ms.data)
+        dv += np.linalg.norm(ctrl[:3]) * SIM_DT / MASS
+        dv_l1 += np.abs(ctrl[:3]).sum() * SIM_DT / MASS
+        if ms.docked:
+            t_stop = min(t_stop, ms.t_docked + 30.0)
+    return dv, dv_l1
+
+
+def summary(ms, dv, dv_l1, wall):
+    f = ms.fmt
+    print("=" * 76)
+    print(f"Soyuz -> Soyuz {ms.label} (target frame)")
+    print("=" * 76)
+    print(f"keep-out         target sphere {ms.sc.R_t:.2f} m, chaser sphere {ms.sc.R_c:.2f} m, "
+          f"margin {SAFETY} m")
+    a_max = U_MAX / MASS
+    print(f"meet point hold  needs {ms.hold_accel * 1e3:.2f} mm/s^2 "
+          f"({100 * ms.hold_accel / a_max:.0f}% of the {a_max * 1e3:.1f} mm/s^2 per-axis authority)")
+    print(f"FMT* warm start  {f['hops']} hops, {f['duration']:.0f} s, {f['fuel']:.3f} m/s, "
+          f"planned in {f['plan_time']:.2f} s")
+    for name in ("approach", "final"):
+        s = [x for x in ms.solves if x["phase"] == name]
+        if s:
+            print(f"IPOPT {name:9s}  {len(s)} solves, {sum(x['success'] for x in s)} converged, "
+                  f"mean {np.mean([x['solve_time'] for x in s]):.2f} s, "
+                  f"{max(x['substeps'] for x in s)} RK4 steps/interval; "
+                  f"first plan {s[0]['fuel']:.3f} m/s")
+    print(f"keep-out kept    closest sphere gap on the approach {ms.min_keepout:.2f} m")
+    if ms.t_meet is not None:
+        print(f"meet point       reached t = {ms.t_meet:.0f} s")
+    if ms.docked:
+        L = ms.latch
+        print(f"DOCKED           t = {ms.t_docked:.0f} s: separation {L['sep']:.3f} m, "
+              f"attitude {L['att']:.2f} deg, rel. speed {L['vel']:.3f} m/s, rate {L['rate']:.4f} rad/s")
+    else:
+        print(f"NOT DOCKED       separation {ms.last['sep']:.2f} m, phase {ms.phase}")
+    print(f"delta-v          {dv:.3f} m/s (body-axis thrusters {dv_l1:.3f} m/s), wall {wall:.0f} s")
+    print("=" * 76)
+
+
+def view(ms, speed=25.0):
+    """Live 3D view in the browser (mjorbit viewer). Speed buttons in the panel."""
+    from viewer import MjOrbitViewer
+    from viewer.viewer import _SPEED_OPTIONS
+
+    # No camera tracking: the target body origin is off its CoM, so it circles as
+    # the target turns, and the tracker would keep overwriting the camera.
+    v = MjOrbitViewer(ms.model, ms.data, port=8080, show_earth=True, show_axes=True,
+                      track_body="target", track_camera=False, camera_distance=50000.0,
+                      render_frame="eci")
+    v.set_local_scene_scale(250.0)
+    v._speed_index = min(range(len(_SPEED_OPTIONS)), key=lambda i: abs(_SPEED_OPTIONS[i] - speed))
+    v._speed = _SPEED_OPTIONS[v._speed_index]
+    v._speed_md.content = v._speed_markdown()
+    print("Open http://localhost:8080 in your browser (Ctrl+C here to stop). Don't press Reset.")
+    said = set()
+
+    def step(data, t):
+        ctrl = ms(data.time)
+        for name, when in (("meet point reached, final approach", ms.t_meet), ("DOCKED", ms.t_docked)):
+            if when is not None and name not in said:
+                said.add(name)
+                print(f"t = {when:6.0f} s  {name}", flush=True)
+        return ctrl
+
+    v.run(duration=None, action_fn=step)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--start", type=float, nargs=3, default=(-40.0, -70.0, 5.0),
+                    help="chaser port position at spawn, world frame (m)")
+    ap.add_argument("--spin", type=float, default=SPIN, help="target roll rate (deg/s)")
+    ap.add_argument("--tumble", type=float, nargs=3, metavar=("WX", "WY", "WZ"),
+                    help="target angular velocity, body axes (deg/s); overrides --spin")
+    ap.add_argument("--viewer", action="store_true", help="live 3D view at http://localhost:8080")
+    ap.add_argument("--speed", type=float, default=25.0, help="viewer start speed (x real time)")
+    args = ap.parse_args()
+
+    ms = Mission(np.asarray(args.start, float), args.spin, args.tumble)
+    if args.viewer:
+        view(ms, args.speed)
+        return
+    tic = time.perf_counter()
+    dv, dv_l1 = run(ms)
+    summary(ms, dv, dv_l1, time.perf_counter() - tic)
+
+
+if __name__ == "__main__":
+    main()
