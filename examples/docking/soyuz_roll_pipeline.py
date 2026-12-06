@@ -46,7 +46,7 @@ from solver import TrajectorySolver, radial_directions  # noqa: E402
 
 REPLAN = 10.0  # s between IPOPT solves
 LAST_REPLAN = 20.0  # s, no new solve with less time than this left
-MPPI_CLEARANCE = 15.0  # m: MPPI takes over this close to the keep-out sphere
+MPPI_CLEARANCE = 1.0  # m: MPPI takes over this close to the keep-out sphere (15 m: +0.4-1.1 m/s)
 TRACK_WN = 0.2  # rad/s, PD on the planned state (critically damped)
 FMT_PAD = 30.0  # m, FMT* sampling box margin around the keep-out sphere
 
@@ -252,6 +252,7 @@ def view(spin_deg_s, port=8080):
 
     pl = Pipeline(spin_deg_s)
     viewer = MjOrbitViewer(pl.model, pl.data, port=port, show_earth=True, show_axes=True,
+                           track_camera=False,  # see soyuz_roll_mppi.view
                            track_body="iss_main", camera_distance=50000.0, render_frame="eci")
     viewer.set_local_scene_scale(250.0)
     horizon = ca.HorizonViz(viewer, pl.mppi.solver, ca.HORIZON_SAMPLES)

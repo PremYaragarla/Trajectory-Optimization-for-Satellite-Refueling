@@ -194,8 +194,12 @@ def view(spin_deg_s):
     from viewer import MjOrbitViewer
 
     model, data, control, _ = setup(spin_deg_s)
+    # No camera tracking: it shifts the camera by the tracked body's origin every
+    # frame, and the target's origin is 0.24 m off its roll axis, so it circles
+    # and keeps overwriting the user's camera. The target hardly translates anyway.
     viewer = MjOrbitViewer(model, data, port=8080, show_earth=True, show_axes=True,
-                           track_body="iss_main", camera_distance=50000.0, render_frame="eci")
+                           track_camera=False, track_body="iss_main", camera_distance=50000.0,
+                           render_frame="eci")
     viewer.set_local_scene_scale(250.0)
     horizon = ca.HorizonViz(viewer, control.solver, ca.HORIZON_SAMPLES)
     last = ["approach"]
