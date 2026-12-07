@@ -158,6 +158,8 @@ def fly(checker, plan, motion):
             gaps.append(checker.min_gap(np.asarray(data.qpos)))
     lg = {k: np.asarray(v) for k, v in tracker.log.items()}
     gaps = np.array(gaps)
+    lg["gap"] = gaps
+    lg["t_gap"] = COLLISION_EVERY * SIM_TIMESTEP * np.arange(1, len(gaps) + 1)
 
     during = lg["t"] <= plan["t"][-1]
     err = np.linalg.norm(lg["r"] - lg["r_ref"], axis=1)[during]

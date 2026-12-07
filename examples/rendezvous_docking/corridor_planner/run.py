@@ -4,7 +4,7 @@
     -> fly the best plan in mjorbit -> browser viewer
 
     pixi run python examples/rendezvous_docking/corridor_planner/run.py \
-        [--planner rrt] [--compare] [--no-viewer]
+        [--planner rrt] [--compare] [--no-viewer] [--plot fig.png]
 
 --compare also solves the keep-out-sphere baseline and times warm vs cold starts.
 """
@@ -41,6 +41,7 @@ def main():
     ap.add_argument("--compare", action="store_true", help="baseline + warm/cold timing")
     ap.add_argument("--no-viewer", action="store_true")
     ap.add_argument("--planner", choices=("fmt", "rrt"), default="fmt", help="warm start")
+    ap.add_argument("--plot", metavar="PNG", help="save a report figure here")
     args = ap.parse_args()
 
     checker = CollisionChecker()
@@ -62,10 +63,12 @@ def main():
         tree = ft.plan(x_start, goal, seed=SEED)
         N = max(N_NODES, int(np.ceil(tree["duration"] / MAX_NODE_DT)))
         T, guess = warm_start(ft, tree, N)
+        fuels = [tree["fuel_l1"]]
         out.update(trees=[(tree["X"][:, 0:3], tree["parent"])],
                    raw_path=tree["X"][tree["path"], 0:3], path=ft.trajectory(tree)[1][:, 0:3])
         print(f"[plan] FMT* {len(tree['X'])} nodes, {len(tree['path']) - 1} hops, "
-              f"{length(out['path']):.0f} m, impulsive fuel {tree['fuel']:.3f} m/s, "
+              f"{length(out['path']):.0f} m, impulsive fuel {tree['fuel_l1']:.3f} m/s per-axis "
+              f"({tree['fuel']:.3f} magnitude), "
               f"j_max {tree['j_max']:.2f} m/s, T = {T:.0f} s, N = {N}, {tree['plan_time']:.2f} s")
     else:
         raw, out["trees"] = rrt_connect(start, goal, checker.is_free, checker.edge_free, rng)
@@ -73,6 +76,7 @@ def main():
         T, guess = time_parameterize(path, N_NODES)
         N = max(N_NODES, int(np.ceil(T / MAX_NODE_DT)))
         T, guess = time_parameterize(path, N)
+        fuels = [float(np.abs(np.diff(guess["x"][:, 3:6], axis=0)).sum())]  # rough impulsive
         out.update(raw_path=raw, path=path)
         print(f"[plan] RRT path {length(raw):.0f} m -> shortcut {length(path):.0f} m "
               f"(straight line {np.linalg.norm(goal - start):.0f} m), T = {T:.0f} s, "
@@ -117,6 +121,7 @@ def main():
         if solver is None or normals.shape[1] > solver.n_planes:
             solver = TrajectorySolver(n_planes=normals.shape[1] + 4, N=N)  # room to grow
         sol = solver.solve(x0, xf, T, r_eci, v_eci, motion, planes=planes, guess=warm)
+        fuels.append(sol["fuel"])
         ok = report(f"round {rnd}", sol) and sol["success"] and sol["max_slack"] < 1e-6
         improved = best is None or sol["fuel"] < best[0]["fuel"] * (1 - 5e-3)
         if ok and (best is None or sol["fuel"] < best[0]["fuel"]):
@@ -138,7 +143,14 @@ def main():
               f"cold start {c['iterations']} it {c['solve_time'] * 1e3:.0f} ms ({c['status']})")
 
     # 4. Fly it in the full simulation (J2, drag, SRP, magnetic).
-    out["flown"] = fly(checker, plan, motion)["r"][::20]
+    lg = fly(checker, plan, motion)
+    out["flown"] = lg["r"][::20]
+    if args.plot:
+        from config import MASS, SIM_TIMESTEP
+        from plots import plot_run
+
+        flown = np.abs(lg["F"]).sum() * SIM_TIMESTEP / MASS
+        plot_run(args.plot, out, exact, fuels + [flown], lg, plan)
 
     if not args.no_viewer:
         from viz import PlannerViz

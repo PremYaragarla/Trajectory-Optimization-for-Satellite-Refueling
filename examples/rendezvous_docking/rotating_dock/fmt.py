@@ -128,5 +128,9 @@ class FMT:
             xs += list(arc[1:])
             t0 += T[a, b]
         xs[-1] = X[goal]  # arrive with the second impulse applied
+        # fuel: the search cost (sum of impulse magnitudes); fuel_l1: the same impulses
+        # per axis (|dvx|+|dvy|+|dvz|), comparable with the IPOPT and flown delta-v.
+        fuel_l1 = float(sum(np.abs(dv).sum() for _, dv in impulses))
         return dict(t=np.array(t), x=np.array(xs), impulses=impulses, hops=len(path) - 1,
-                    fuel=float(cost[goal]), duration=t0, plan_time=time.perf_counter() - tic)
+                    fuel=float(cost[goal]), fuel_l1=fuel_l1, duration=t0,
+                    plan_time=time.perf_counter() - tic)

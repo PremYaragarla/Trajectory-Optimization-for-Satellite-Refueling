@@ -157,8 +157,12 @@ class FastTree:
         path = path[::-1]
         edges = [dict(x0=X[a], xf=X[b], T=T[a, b], dv=self.steer(X[a], X[b], T[a, b]))
                  for a, b in zip(path[:-1], path[1:])]
+        # fuel: the search cost (sum of impulse magnitudes); fuel_l1: the same impulses
+        # per axis (|dvx|+|dvy|+|dvz|), comparable with the IPOPT and flown delta-v.
+        fuel_l1 = float(sum(np.abs(np.asarray(e["dv"], float)).sum() for e in edges))
         return dict(X=X, J=J, T_edge=T, parent=parent, path=path, edges=edges, j_max=j_max,
-                    fuel=float(cost[G]), duration=float(sum(e["T"] for e in edges)),
+                    fuel=float(cost[G]), fuel_l1=fuel_l1,
+                    duration=float(sum(e["T"] for e in edges)),
                     plan_time=time.perf_counter() - tic)
 
     def cost_to_go(self, tree):

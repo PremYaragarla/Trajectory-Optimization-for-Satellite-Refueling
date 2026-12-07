@@ -268,9 +268,12 @@ not depend on attitude and are exact for translation.
 **Attitude.** `AttitudePD` (ω_n = 0.1) holds the Soyuz port frame on the ISS
 port frame, turning at the ISS rate, with the `ω × Jω` term.
 
-**Δv accounting.** `DeltaV` integrates `|F| dt / m` per mode (and the per-axis
-sum `|Fx| + |Fy| + |Fz|`). It is shown in the viewer sidebar and the terminal,
-and logged by `--headless`.
+**Δv accounting.** `DeltaV` resolves each (world-axis) thrust command into the
+Soyuz body axes and integrates the per-axis sum `(|Fx| + |Fy| + |Fz|) dt / m`
+per mode: the fuel of fixed body-axis thrusters, and what every planner here
+minimises. It also keeps `|F| dt / m` (`l2`, a single gimballed engine, a lower
+bound). It is shown in the viewer sidebar and the terminal, and logged by
+`--headless`.
 
 `make_controller(model, data, orbit, xml_path, keep_out, thrust_lim,
 compile_fn)` takes any scene with the same body, site and sensor names. That
@@ -594,8 +597,9 @@ subject to x_{k+1} = Φ_k x_k + Γ_k (u⁺_k − u⁻_k) + g_k            k = 0.
    rotating chaser can keep matching a tumbling port.
 
 **`run(ms)`** steps until 30 s after docking (or T1 + 600 s) and integrates
-two Δv figures: `Σ |F| dt / m` (the thrust vector) and `Σ |F_i| dt / m` over
-body axes (fuel burned by per-axis thrusters). **`summary()`** prints the
+two Δv figures: `Σ |F_i| dt / m` over body axes (fuel burned by per-axis
+thrusters, the headline) and `Σ |F| dt / m` (the thrust vector, a gimballed
+engine). **`summary()`** prints the
 keep-out sizes, the meet-point hold requirement as a percentage of the 33 mm/s²
 per-axis authority, the FMT\* route, the IPOPT solve count and time, the closest
 keep-out gap, the meet and latch times and values, Δv and wall time.
@@ -679,6 +683,15 @@ the film's docking scene, not part of the mission or its Δv.
 ---
 
 ## 9. Results side by side
+
+> **Δv metric.** Since 2026-12-07 every script reports per-axis (L1) Δv in body
+> axes, the quantity the planners minimise and the teammates' branches report.
+> Method B's numbers below were already per-axis. The Method A, C and D numbers
+> below were recorded earlier as the thrust magnitude (L2), which is up to √3×
+> lower; re-measured per-axis: Method A 10.38 m/s (was 7.00), hybrid at 3 °/s
+> 3.57 (was 2.67), MPPI alone at 3 °/s 5.61 (was 3.91), tumble (1, 0.5, 0.5)
+> 1.78 (was 1.66), Endurance at 1 °/s 0.50 (was 0.48). Rerun the other rows
+> before quoting them against L1 numbers.
 
 ### Method A on the tumbling ISS
 

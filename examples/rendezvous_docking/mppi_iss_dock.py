@@ -366,19 +366,21 @@ def keep_out_sphere(clearance=CLEARANCE):
 class DeltaV:
     """Delta-v spent by the Soyuz thrusters (m/s), per mode.
 
-    Each call adds |F| dt / m for the thrust F commanded at the previous call,
-    held over the sim time since then (zero-order hold, clipped to the
-    actuator ctrlrange). The thrusters are world-frame, so |F| is the magnitude
-    of the thrust vector: what a single gimballed engine would spend. l1 is the
-    sum over the three axis thrusters (|Fx| + |Fy| + |Fz|), what fixed
-    per-axis thrusters would spend.
+    Each call adds the thrust F commanded at the previous call, held over the sim
+    time since then (zero-order hold, clipped to the actuator ctrlrange), times
+    dt / m. The headline numbers (by_mode, total) are per-axis (L1): F is resolved
+    into the Soyuz axes (quaternion q of the Soyuz port, fixed to its body) and
+    |Fx| + |Fy| + |Fz| summed, what fixed body-axis thrusters spend, and what the
+    planners minimize. l2 sums |F| instead, what a single gimballed engine would
+    spend (a lower bound, l2 <= total <= sqrt(3) l2). Without q, F is taken as
+    already in body axes.
     """
 
     def __init__(self, mass, thrust_lim=400.0):
         self.mass, self.thrust_lim = mass, thrust_lim
         self.by_mode: dict[str, float] = {}
-        self.l1 = 0.0
-        self._last = None  # (time, thrust, mode)
+        self.l2 = 0.0
+        self._last = None  # (time, body-axis thrust, mode)
         self.hold_start = None  # (time, hold dv) when the current hold began
 
     def reset(self):
@@ -388,15 +390,20 @@ class DeltaV:
     def total(self):
         return sum(self.by_mode.values())
 
-    def __call__(self, sim_time, thrust, mode):
+    def __call__(self, sim_time, thrust, mode, q=None):
         if self._last is not None:
             t0, F, m0 = self._last
             dt = max(sim_time - t0, 0.0)
-            self.by_mode[m0] = self.by_mode.get(m0, 0.0) + np.linalg.norm(F) * dt / self.mass
-            self.l1 += np.abs(F).sum() * dt / self.mass
+            self.by_mode[m0] = self.by_mode.get(m0, 0.0) + np.abs(F).sum() * dt / self.mass
+            self.l2 += np.linalg.norm(F) * dt / self.mass
         if mode == "hold" and (self._last is None or self._last[2] != "hold"):
             self.hold_start = (sim_time, self.by_mode.get("hold", 0.0))
-        self._last = (sim_time, np.clip(thrust, -self.thrust_lim, self.thrust_lim), mode)
+        F = np.clip(thrust, -self.thrust_lim, self.thrust_lim)  # actuator range (world axes)
+        if q is not None:
+            R = np.zeros(9)
+            mujoco.mju_quat2Mat(R, np.asarray(q, float))
+            F = R.reshape(3, 3).T @ F  # world -> Soyuz axes
+        self._last = (sim_time, F, mode)
 
     def hold_rate(self, sim_time):
         """Station-keeping cost of the current hold, m/s per minute (None if not holding)."""
@@ -408,7 +415,8 @@ class DeltaV:
     def summary(self, sim_time):
         parts = ", ".join(f"{k} {v:.3f}" for k, v in self.by_mode.items())
         rate = self.hold_rate(sim_time)
-        return (f"delta-v {self.total:.3f} m/s ({parts}); per-axis thrusters {self.l1:.3f} m/s"
+        return (f"delta-v {self.total:.3f} m/s per-axis ({parts}); "
+                f"magnitude (gimballed) {self.l2:.3f} m/s"
                 + (f"; holding at {rate:.3f} m/s per min" if rate is not None else ""))
 
 
@@ -475,10 +483,10 @@ class HorizonViz:
         dv_text = ""
         if dv is not None:
             rate = dv.hold_rate(data.time)
-            dv_text = (f"**delta-v** = {dv.total:.3f} m/s  \n"
+            dv_text = (f"**delta-v** (per-axis) = {dv.total:.3f} m/s  \n"
                        + "".join(f"&nbsp;&nbsp;{k} = {v:.3f} m/s  \n"
                                  for k, v in dv.by_mode.items())
-                       + f"&nbsp;&nbsp;per-axis thrusters = {dv.l1:.3f} m/s  \n"
+                       + f"&nbsp;&nbsp;magnitude (gimballed) = {dv.l2:.3f} m/s  \n"
                        + (f"&nbsp;&nbsp;hold rate = {rate:.3f} m/s per min  \n"
                           if rate is not None else ""))
         self.readout.content = (
@@ -565,6 +573,7 @@ def make_controller(model, data, orbit, xml_path=XML_PATH, keep_out=None, thrust
 
     rel_pos, rel_vel = sensor("soyuz_port_rel"), sensor("soyuz_port_relvel")
     rel_quat, rel_rate = sensor("soyuz_port_relquat"), sensor("soyuz_rate")
+    soyuz_quat = sensor("soyuz_port_quat")  # world; resolves the thrust into Soyuz axes
     dv = DeltaV(mass, thrust_lim)
 
     def action_fn(data, sim_time: float) -> np.ndarray:
@@ -575,7 +584,7 @@ def make_controller(model, data, orbit, xml_path=XML_PATH, keep_out=None, thrust
             dock.update(since=None, s=hold, last=None)
             dv.reset()
         ctrl = command(data, sim_time)
-        dv(sim_time, ctrl[0:3], plan["mode"])
+        dv(sim_time, ctrl[0:3], plan["mode"], np.asarray(data.sensordata)[soyuz_quat])
         if plan["mode"] in ("approach", "hold"):  # the dock phase enters the sphere on purpose
             sd = np.asarray(data.sensordata)
             gap = np.linalg.norm(sd[solver.port_pos] - sd[solver.iss_com]) - radius
@@ -636,18 +645,32 @@ def make_controller(model, data, orbit, xml_path=XML_PATH, keep_out=None, thrust
     return solver, action_fn
 
 
-def run_headless(duration=DURATION) -> None:
-    """Fly without the viewer and print the delta-v every 30 s and at mode changes."""
+def run_headless(duration=DURATION, plot=None) -> None:
+    """Fly without the viewer and print the delta-v every 30 s and at mode changes.
+    plot: save a report figure (mppi_plots.py) to this path."""
     r_eci, v_eci = circular_orbit_eci(R_EARTH + 400.0, np.deg2rad(51.6))
     orbit = OrbitInit(R_eci=r_eci, V_eci=v_eci)
     model = compile_model(SIM_TIMESTEP)
     data = model.make_data(orbit=orbit)
     set_tumble(model, data)
-    _, control = make_controller(model, data, orbit)
+    solver, control = make_controller(model, data, orbit)
+    log = None
+    if plot:
+        from mppi_plots import FlightLog
+
+        radius, _ = keep_out_sphere()
+
+        def sphere_gap(_):
+            sd = np.asarray(data.sensordata)
+            return np.linalg.norm(sd[solver.port_pos] - sd[solver.iss_com]) - radius
+
+        log = FlightLog(model, gap_fn=sphere_gap, gap_every=10)
     mode, next_print = "approach", 30.0
     while data.time < duration - 1e-9:
         data.ctrl[:] = control(data, data.time)
         mjo_step(model, data)
+        if log is not None:
+            log(data, data.ctrl, control.dv.total, control.plan["mode"])
         if control.plan["mode"] != mode or data.time >= next_print - 1e-9:
             if control.plan["mode"] != mode:
                 mode = control.plan["mode"]
@@ -658,6 +681,11 @@ def run_headless(duration=DURATION) -> None:
         if latch is not None and data.time >= latch["t"] + 30.0:
             break
     report(control, data.time)
+    if log is not None:
+        from mppi_plots import plot_flight
+
+        plot_flight(plot, log, "MPPI, Soyuz to the tumbling ISS", gap_label="keep-out sphere gap",
+                    parts=control.dv.by_mode)
 
 
 def report(control, sim_time) -> None:
@@ -677,7 +705,8 @@ def main() -> None:
     import sys
 
     if "--headless" in sys.argv:
-        run_headless()
+        plot = sys.argv[sys.argv.index("--plot") + 1] if "--plot" in sys.argv else None
+        run_headless(plot=plot)
         return
     r_eci, v_eci = circular_orbit_eci(R_EARTH + 400.0, np.deg2rad(51.6))
     orbit = OrbitInit(R_eci=r_eci, V_eci=v_eci)

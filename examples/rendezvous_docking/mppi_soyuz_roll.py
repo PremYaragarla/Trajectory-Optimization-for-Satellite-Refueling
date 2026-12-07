@@ -139,7 +139,7 @@ def run_mppi(spin_deg_s, log=print):
     dv = control.dv
     latch = control.plan.get("latch")
     return dict(docked=latch is not None, t=latch["t"] if latch else None, latch=latch,
-                dv=dv.total, dv_l1=dv.l1, parts=dict(dv.by_mode), min_gap=min_gap,
+                dv=dv.total, dv_l2=dv.l2, parts=dict(dv.by_mode), min_gap=min_gap,
                 wall=time.perf_counter() - tic)
 
 
@@ -150,21 +150,21 @@ def run_final_docking(folder, spin_deg_s):
 
     ms = fd.Mission(np.array([-40.0, -70.0, 5.0]), spin_deg_s)
     gap = HullGap(ms.sc.m, ms.sc.target_id, ms.sc.chaser_id)
-    dv = dv_l1 = 0.0
+    dv = dv_l2 = 0.0
     min_gap, tic = np.inf, time.perf_counter()
     t_stop = ms.T1 + fd.FINAL_TIME + 300.0
     while ms.data.time < t_stop:
         ctrl = ms(ms.data.time)
         ms.data.ctrl[:] = ctrl
         mjo_step(ms.model, ms.data)
-        dv += np.linalg.norm(ctrl[:3]) * fd.SIM_DT / fd.MASS  # body thrust: norm = world norm
-        dv_l1 += np.abs(ctrl[:3]).sum() * fd.SIM_DT / fd.MASS  # body-axis thrusters
+        dv += np.abs(ctrl[:3]).sum() * fd.SIM_DT / fd.MASS  # body-axis thrusters (per-axis)
+        dv_l2 += np.linalg.norm(ctrl[:3]) * fd.SIM_DT / fd.MASS  # magnitude (gimballed)
         if ms.phase == "approach" and round(ms.data.time / fd.SIM_DT) % 100 == 0:
             min_gap = min(min_gap, gap(np.asarray(ms.data.qpos)))
         if ms.docked:
             t_stop = min(t_stop, ms.t_docked + 30.0)
     latch = getattr(ms, "latch", None)
-    return dict(docked=ms.docked, t=ms.t_docked, latch=latch, dv=dv, dv_l1=dv_l1,
+    return dict(docked=ms.docked, t=ms.t_docked, latch=latch, dv=dv, dv_l2=dv_l2,
                 parts=None, min_gap=min_gap, wall=time.perf_counter() - tic)
 
 
@@ -172,7 +172,7 @@ def row(name, spin, r):
     t = f"{r['t']:.0f} s" if r["docked"] else "no"
     lat = r["latch"]
     lat = f"{lat['vel']:.3f} m/s, {lat['att']:.2f} deg" if lat else "-"
-    print(f"{spin:5.1f}  {name:15s}{t:>8s}{r['dv']:>9.3f}{r['dv_l1']:>10.3f}"
+    print(f"{spin:5.1f}  {name:15s}{t:>8s}{r['dv']:>9.3f}{r['dv_l2']:>10.3f}"
           f"{r['min_gap']:>10.2f}  {lat:22s}{r['wall']:>7.0f} s", flush=True)
 
 
@@ -180,14 +180,14 @@ def compare(folder):
     folder = Path(folder).resolve()
     print(f"keep-out sphere: radius {keep_out()[0]:.1f} m (needs {keep_out()[2]:.1f} m), "
           f"hold {MEET:g} m out")
-    print(" spin  controller       docked  dv (m/s)  per-axis  min hull   latch speed, att."
+    print(" spin  controller       docked  dv (m/s) magnitude min hull   latch speed, att."
           "         wall")
     print(" deg/s                                       (m/s)    gap (m)")
     for spin in SPINS:
         row("final_docking", spin, run_final_docking(folder, spin))
         row("MPPI", spin, run_mppi(spin))
-    print("dv = |thrust| dt / m; per-axis = |Fx|+|Fy|+|Fz| (final_docking: body axes, "
-          "MPPI: world axes); min hull gap before the final approach")
+    print("dv = per-axis (|Fx|+|Fy|+|Fz|) dt / m in Soyuz body axes; magnitude = |F| dt / m "
+          "(gimballed engine); min hull gap before the final approach")
 
 
 def view(spin_deg_s):

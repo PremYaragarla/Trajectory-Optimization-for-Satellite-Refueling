@@ -129,6 +129,8 @@ class Pipeline:
                                           thrust_lim=sr.THRUST, compile_fn=sr.compile_model)
         self.attitude = mppi.AttitudePD(self.model, xml_path=sr.XML)
         self.dv = mppi.DeltaV(self.mass, sr.THRUST)
+        a = self.model.sensor("soyuz_port_quat")
+        self.soyuz_quat = slice(int(a.adr), int(a.adr) + 4)
         self.goal = np.array([-self.hold, 0.0, 0.0])  # hold point in F (axis = -x)
         self.ipopt = TrajectorySolver(keep_out=self.radius, keep_out_com=True)
         self.solves, self.phase, self.handover = [], "transfer", None
@@ -201,23 +203,29 @@ class Pipeline:
             else:
                 self.replan(t)
                 ctrl = np.r_[self.follow(t), self.attitude(self.data)]
-                self.dv(t, ctrl[0:3], "transfer")
+                q = np.asarray(self.data.sensordata)[self.soyuz_quat]
+                self.dv(t, ctrl[0:3], "transfer", q)
                 return ctrl
         if self.dv._last is not None and self.dv._last[2] == "transfer":
             self.dv(t, np.zeros(3), "transfer")  # close the transfer tally
         return self.mppi(self.data, t)
 
 
-def run_pipeline(spin_deg_s):
+def run_pipeline(spin_deg_s, log=None):
+    """log: an mppi_plots.FlightLog (with a hull-gap function) to fill, or None."""
     tic = time.perf_counter()
     pl = Pipeline(spin_deg_s)
     model, data, m = pl.model, pl.data, pl.m
     gap = sr.HullGap(m, m.body("iss_main").id, m.body("soyuz").id)
     min_gap = np.inf
+    if log is not None and log.gap_fn is None:
+        log.gap_fn = gap  # the exact hull gap, every gap_every steps
     while data.time < sr.MAX_TIME:
         data.ctrl[:] = pl(data.time)
         mjo_step(model, data)
         mode = pl.phase if pl.phase == "transfer" else pl.mppi.plan["mode"]
+        if log is not None:
+            log(data, data.ctrl, pl.dv.total + pl.mppi.dv.total, mode)
         tick = round(data.time / mppi.SIM_TIMESTEP) % 100 == 0
         if mode in ("transfer", "approach", "hold") and tick:
             min_gap = min(min_gap, gap(np.asarray(data.qpos)))
@@ -228,7 +236,7 @@ def run_pipeline(spin_deg_s):
     parts = dict(pl.dv.by_mode)
     parts.update(pl.mppi.dv.by_mode)
     return dict(docked=latch is not None, t=latch["t"] if latch else None, latch=latch,
-                dv=pl.dv.total + pl.mppi.dv.total, dv_l1=pl.dv.l1 + pl.mppi.dv.l1,
+                dv=pl.dv.total + pl.mppi.dv.total, dv_l2=pl.dv.l2 + pl.mppi.dv.l2,
                 parts=parts, min_gap=min_gap, wall=time.perf_counter() - tic,
                 fmt=pl.tree, solves=pl.solves, handover=pl.handover, T_end=pl.T_end)
 
@@ -236,7 +244,7 @@ def run_pipeline(spin_deg_s):
 def describe(spin, r):
     f, s = r["fmt"], r["solves"]
     print(f"spin {spin:g} deg/s: FMT* {len(f['path']) - 1} hops, {f['duration']:.0f} s, "
-          f"{f['fuel']:.3f} m/s, {f['plan_time']:.2f} s | IPOPT {len(s)} solves, "
+          f"{f['fuel_l1']:.3f} m/s per-axis, {f['plan_time']:.2f} s | IPOPT {len(s)} solves, "
           f"{sum(x['success'] for x in s)} converged, "
           f"mean {np.mean([x['solve_time'] for x in s]):.2f} s, "
           f"first plan {s[0]['fuel']:.3f} m/s | MPPI from t = {r['handover']:.0f} s")
@@ -280,7 +288,7 @@ def view(spin_deg_s, port=8080):
             if pl.phase == "transfer":
                 horizon.readout.content = (
                     f"**mode** = transfer (IPOPT, {len(pl.solves)} solves)  \n"
-                    f"**delta-v** = {pl.dv.total:.3f} m/s  \n"
+                    f"**delta-v** (per-axis) = {pl.dv.total:.3f} m/s  \n"
                     f"**MPPI takes over** within {MPPI_CLEARANCE:g} m of the sphere")
         if pl.phase != "transfer" and pl.mppi.plan.pop("new", False):
             horizon.update(data, mode, pl.mppi.dv)
@@ -297,7 +305,7 @@ def view(spin_deg_s, port=8080):
 def compare():
     print(f"keep-out sphere {sr.keep_out()[0]:.1f} m, hold {sr.MEET:g} m out, "
           f"MPPI within {MPPI_CLEARANCE:g} m of the sphere")
-    print(" spin  controller       docked  dv (m/s)  per-axis  min hull   latch speed, att."
+    print(" spin  controller       docked  dv (m/s) magnitude min hull   latch speed, att."
           "         wall")
     for spin in sr.SPINS:
         r = run_pipeline(spin)
@@ -313,11 +321,21 @@ def main():
                     help="vs MPPI alone over mppi_soyuz_roll.SPINS")
     ap.add_argument("--viewer", action="store_true", help="browser view, http://localhost:PORT")
     ap.add_argument("--port", type=int, default=8080)
+    ap.add_argument("--plot", metavar="PNG", help="save a report figure here (headless run)")
     args = ap.parse_args()
     if args.compare:
         compare()
     elif args.viewer:
         view(args.spin, args.port)
+    elif args.plot:
+        from mppi_plots import FlightLog, plot_flight
+
+        pl_model = sr.make_scene(args.spin)[0]  # only for the sensor address
+        log = FlightLog(pl_model, gap_fn=None)
+        r = run_pipeline(args.spin, log)
+        describe(args.spin, r)
+        plot_flight(args.plot, log, f"FMT*+IPOPT then MPPI, Soyuz rolling {args.spin:g} deg/s",
+                    gap_label="hull gap (MuJoCo)", parts=r["parts"])
     else:
         describe(args.spin, run_pipeline(args.spin))
 

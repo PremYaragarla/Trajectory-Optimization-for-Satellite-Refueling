@@ -254,10 +254,11 @@ class Mission:
         att = np.degrees(np.linalg.norm(att_error(Rt, Rc)))
         vrel = np.linalg.norm(s["v"] - s["vt"])
 
+        gap = np.nan
         if self.phase == "approach":
             c_t = s["pt"] + Rt @ self.c_t_F
-            self.min_keepout = min(self.min_keepout,
-                                   np.linalg.norm(s["p"] + Rc @ sc.c_body - c_t) - sc.R_t - sc.R_c)
+            gap = np.linalg.norm(s["p"] + Rc @ sc.c_body - c_t) - sc.R_t - sc.R_c
+            self.min_keepout = min(self.min_keepout, gap)
             if t >= self.T1 and np.linalg.norm(x[:3] - self.meet_F) < 1.0 \
                     and np.linalg.norm(x[3:]) < 0.05:
                 self.phase, self.t_meet = "final", t  # 3. final approach
@@ -279,27 +280,36 @@ class Mission:
         w_b = Rc.T @ wc
         tau = -sc.J @ (ATT_WN**2 * (Rc.T @ e) + 2 * ATT_WN * (Rc.T @ (wc - wt))) \
             + cross(w_b, sc.J @ w_b)
-        self.last = dict(p=s["p"], pt=s["pt"], Rt=Rt, Rc=Rc, F=F, sep=sep, att=att,
+        self.last = dict(p=s["p"], pt=s["pt"], Rt=Rt, Rc=Rc, F=F, sep=sep, att=att, x=x, gap=gap,
                          vrel=vrel, closing=-(x[:3] @ x[3:]) / max(sep, 1e-9))
         return np.concatenate((np.clip(Rc.T @ F, -THRUST_MAX, THRUST_MAX), np.clip(tau, -TORQUE_MAX, TORQUE_MAX)))
 
 
-def run(ms):
-    """Fly the mission; returns (delta-v |F| dt / m, per-axis delta-v), m/s."""
-    dv = dv_l1 = 0.0
+def run(ms, log=None):
+    """Fly the mission; returns (per-axis delta-v (|Fx|+|Fy|+|Fz|) dt / m in body axes,
+    magnitude delta-v |F| dt / m), m/s. With a
+    dict log, appends t, x (F), sep, gap, att, F (body) and dv every 10 steps."""
+    dv = dv_l2 = 0.0
+    step = 0
     t_stop = ms.T1 + FINAL_TIME + 300.0
     while ms.data.time < t_stop:
         ctrl = ms(ms.data.time)
         ms.data.ctrl[:] = ctrl
         mjo_step(ms.model, ms.data)
-        dv += np.linalg.norm(ctrl[:3]) * SIM_DT / MASS
-        dv_l1 += np.abs(ctrl[:3]).sum() * SIM_DT / MASS
+        dv += np.abs(ctrl[:3]).sum() * SIM_DT / MASS  # body-axis thrusters
+        dv_l2 += np.linalg.norm(ctrl[:3]) * SIM_DT / MASS  # gimballed engine (lower bound)
+        if log is not None and step % 10 == 0:
+            L = ms.last
+            for k, v in (("t", ms.data.time), ("x", L["x"]), ("sep", L["sep"]),
+                         ("gap", L["gap"]), ("att", L["att"]), ("F", ctrl[:3]), ("dv", dv)):
+                log.setdefault(k, []).append(v)
+        step += 1
         if ms.docked:
             t_stop = min(t_stop, ms.t_docked + 30.0)
-    return dv, dv_l1
+    return dv, dv_l2
 
 
-def summary(ms, dv, dv_l1, wall):
+def summary(ms, dv, dv_l2, wall):
     f = ms.fmt
     print("=" * 76)
     print(f"Soyuz -> {ms.target} {ms.label} (target frame)")
@@ -309,7 +319,8 @@ def summary(ms, dv, dv_l1, wall):
     a_max = U_MAX / MASS
     print(f"meet point hold  needs {ms.hold_accel * 1e3:.2f} mm/s^2 "
           f"({100 * ms.hold_accel / a_max:.0f}% of the {a_max * 1e3:.1f} mm/s^2 per-axis authority)")
-    print(f"FMT* warm start  {f['hops']} hops, {f['duration']:.0f} s, {f['fuel']:.3f} m/s, "
+    print(f"FMT* warm start  {f['hops']} hops, {f['duration']:.0f} s, {f['fuel_l1']:.3f} m/s per-axis "
+          f"({f['fuel']:.3f} magnitude), "
           f"planned in {f['plan_time']:.2f} s")
     for name in ("approach", "final"):
         s = [x for x in ms.solves if x["phase"] == name]
@@ -326,7 +337,7 @@ def summary(ms, dv, dv_l1, wall):
               f"attitude {L['att']:.2f} deg, rel. speed {L['vel']:.3f} m/s, rate {L['rate']:.4f} rad/s")
     else:
         print(f"NOT DOCKED       separation {ms.last['sep']:.2f} m, phase {ms.phase}")
-    print(f"delta-v          {dv:.3f} m/s (body-axis thrusters {dv_l1:.3f} m/s), wall {wall:.0f} s")
+    print(f"delta-v          {dv:.3f} m/s per-axis (magnitude {dv_l2:.3f} m/s), wall {wall:.0f} s")
     print("=" * 76)
 
 
@@ -469,7 +480,7 @@ class Overlay:
                                              for i in idx]))
         return com + self._cache[k][1]
 
-    def update(self, dv, dv_l1):
+    def update(self, dv, dv_l2):
         ms, sc, L = self.ms, self.ms.sc, getattr(self.ms, "last", None)
         if L is None:
             return
@@ -566,7 +577,7 @@ class Overlay:
         self.readout.content = (
             f"**{ms.label}**  \n"
             f"**phase** = {phase}  \n"
-            f"**delta-v** = {dv:.3f} m/s (per-axis {dv_l1:.3f})  \n"
+            f"**delta-v** = {dv:.3f} m/s per-axis (magnitude {dv_l2:.3f})  \n"
             f"**separation** = {L['sep']:.2f} m  \n"
             f"**closing speed** = {L['closing']:.3f} m/s  \n"
             f"**attitude error** = {L['att']:.2f} deg  \n"
@@ -595,7 +606,7 @@ def view(ms, speed=25.0, port=8080, spindown=False):
     sd = overlay.spindown = SpinDown(ms) if spindown else None
     print(f"Open http://localhost:{port} in your browser (Ctrl+C here to stop). Don't press Reset.")
     said = set()
-    acc = dict(dv=0.0, l1=0.0, drawn=-np.inf, t=None)
+    acc = dict(dv=0.0, l2=0.0, drawn=-np.inf, t=None)
 
     def step(data, t):
         if sd is not None and ms.docked:  # epilogue: rigid latch, de-spin, no control
@@ -611,17 +622,17 @@ def view(ms, speed=25.0, port=8080, spindown=False):
                     v._speed_md.content = v._speed_markdown()
             if data.time - acc["drawn"] >= 0.2:
                 acc["drawn"] = data.time
-                overlay.update(acc["dv"], acc["l1"])
+                overlay.update(acc["dv"], acc["l2"])
             return np.zeros(len(data.ctrl))
         ctrl = ms(data.time)
         if acc["t"] is not None:  # previous step's thrust over the elapsed time
             h = data.time - acc["t"]
-            acc["dv"] += np.linalg.norm(acc["u"]) * h / MASS
-            acc["l1"] += np.abs(acc["u"]).sum() * h / MASS
+            acc["dv"] += np.abs(acc["u"]).sum() * h / MASS  # per-axis (body thrusters)
+            acc["l2"] += np.linalg.norm(acc["u"]) * h / MASS
         acc["t"], acc["u"] = data.time, ctrl[:3].copy()
         if data.time - acc["drawn"] >= 1.0:
             acc["drawn"] = data.time
-            overlay.update(acc["dv"], acc["l1"])
+            overlay.update(acc["dv"], acc["l2"])
         for name, when in (("meet point reached, final approach", ms.t_meet), ("DOCKED", ms.t_docked)):
             if when is not None and name not in said:
                 said.add(name)
@@ -641,6 +652,7 @@ def main(scene=soyuz_scene, meet=MEET, target="Soyuz", spindown=False):
     ap.add_argument("--viewer", action="store_true", help="live 3D view at http://localhost:PORT")
     ap.add_argument("--speed", type=float, default=25.0, help="viewer start speed (x real time)")
     ap.add_argument("--port", type=int, default=8080, help="viewer port")
+    ap.add_argument("--plot", metavar="PNG", help="save a report figure here (headless run)")
     args = ap.parse_args()
 
     ms = Mission(np.asarray(args.start, float), args.spin, args.tumble, scene, meet, target)
@@ -648,8 +660,13 @@ def main(scene=soyuz_scene, meet=MEET, target="Soyuz", spindown=False):
         view(ms, args.speed, args.port, spindown)
         return
     tic = time.perf_counter()
-    dv, dv_l1 = run(ms)
-    summary(ms, dv, dv_l1, time.perf_counter() - tic)
+    log = {} if args.plot else None
+    dv, dv_l2 = run(ms, log)
+    summary(ms, dv, dv_l2, time.perf_counter() - tic)
+    if args.plot:
+        from plots import plot_mission
+
+        plot_mission(args.plot, ms, {k: np.asarray(v) for k, v in log.items()})
 
 
 if __name__ == "__main__":
