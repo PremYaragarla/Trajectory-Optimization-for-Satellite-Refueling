@@ -330,6 +330,94 @@ def summary(ms, dv, dv_l1, wall):
     print("=" * 76)
 
 
+class SpinDown:
+    """Viewer-only epilogue after the latch: the docked stack is de-spun to rest
+    by the chaser firing tangentially at the end of its lever arm, as in the film's
+    docking scene: the chaser docks on the spin axis, so it fires its RCS as a
+    couple (two thrusters on opposite sides, firing opposite ways), a pure torque
+    against the spin. The latch is made rigid (the chaser pose is slaved to the target
+    each step) and the target's spin is ramped down smoothly over DURATION s; the
+    real time the Soyuz's thrusters would need is printed alongside, since the
+    animation is compressed. Not part of the mission or its delta-v."""
+
+    DELAY, DURATION = 10.0, 120.0  # s after the latch; s of de-spin (compressed)
+    ARM = 1.5  # m, RCS thruster offset from the chaser axis (Soyuz hull radius ~1.4 m)
+
+    def __init__(self, ms):
+        self.ms, sc = ms, ms.sc
+        m = sc.m  # same body/joint layout as ms.model
+        self.c_dof = int(m.jnt_dofadr[m.body_jntadr[sc.chaser_id]])
+        self.t0 = self.rel = None
+        self.rate = 0.0
+
+    def _pose(self, d, body):
+        return d.xpos[body].copy(), d.xmat[body].reshape(3, 3).copy()
+
+    def profile(self, t):
+        """Fraction of the latch spin left at t (cosine ramp), and its slope."""
+        tau = np.clip((t - self.t0 - self.DELAY) / self.DURATION, 0.0, 1.0)
+        return 0.5 * (1 + np.cos(np.pi * tau)), \
+            (-0.5 * np.pi * np.sin(np.pi * tau) / self.DURATION if 0 < tau < 1 else 0.0)
+
+    def start(self, t):
+        d, sc = self.ms.data, self.ms.sc
+        self.t0 = t
+        pt, Rt = self._pose(d, sc.target_id)
+        pc, Rc = self._pose(d, sc.chaser_id)
+        self.rel = (Rt.T @ (pc - pt), Rt.T @ Rc)  # chaser body in target body axes
+        w_b = d.qvel[sc.t_dof + 3:sc.t_dof + 6].copy()
+        self.w0 = float(np.linalg.norm(w_b))
+        # Real de-spin time: target angular momentum / RCS couple (2 x thrust x arm).
+        w = Rt @ w_b
+        J = Rt @ np.diag(sc.m.body_inertia[sc.target_id]) @ Rt.T
+        self.torque = 2 * THRUST_MAX * self.ARM
+        self.real_time = float(np.linalg.norm(J @ w) / self.torque)
+
+    def apply(self, t):
+        """Call before each step once docked: de-spin the target, carry the chaser."""
+        d, sc = self.ms.data, self.ms.sc
+        if self.t0 is None:
+            self.start(t)
+        frac, _ = self.profile(t)
+        w_b = d.qvel[sc.t_dof + 3:sc.t_dof + 6]
+        n = np.linalg.norm(w_b)
+        if n > 1e-12:
+            w_b *= self.w0 * frac / n
+        pt, Rt = self._pose(d, sc.target_id)
+        com = d.xipos[sc.target_id].copy()
+        w = Rt @ w_b
+        d.qvel[sc.t_dof:sc.t_dof + 3] = np.cross(w, pt - com)  # CoM stays put
+        p_rel, R_rel = self.rel
+        pc, Rc = pt + Rt @ p_rel, Rt @ R_rel
+        q = np.zeros(4)
+        mujoco.mju_mat2Quat(q, Rc.ravel())
+        d.qpos[sc.c_qpos:sc.c_qpos + 3], d.qpos[sc.c_qpos + 3:sc.c_qpos + 7] = pc, q
+        d.qvel[self.c_dof:self.c_dof + 3] = d.qvel[sc.t_dof:sc.t_dof + 3] + np.cross(w, pc - pt)
+        d.qvel[self.c_dof + 3:self.c_dof + 6] = Rc.T @ w
+        self.rate = self.w0 * frac
+        return frac
+
+    def plumes(self, t):
+        """RCS couple for drawing: [(nozzle, exhaust direction, strength 0..1)] in world."""
+        frac, slope = self.profile(t)
+        if slope == 0.0:
+            return []
+        d, sc = self.ms.data, self.ms.sc
+        _, Rt = self._pose(d, sc.target_id)
+        w = Rt @ d.qvel[sc.t_dof + 3:sc.t_dof + 6]
+        if np.linalg.norm(w) < 1e-12:
+            return []
+        wh = w / np.linalg.norm(w)
+        pc, Rc = d.xipos[sc.chaser_id], d.xmat[sc.chaser_id].reshape(3, 3)
+        u = Rc[:, 1] - (Rc[:, 1] @ wh) * wh  # chaser side, across the spin axis
+        if np.linalg.norm(u) < 1e-6:
+            u = Rc[:, 2] - (Rc[:, 2] @ wh) * wh
+        u /= np.linalg.norm(u)
+        e = np.cross(wh, u)  # nozzle at +u exhausts along +e, at -u along -e: torque -w
+        k = float(np.sin(np.pi * np.clip((t - self.t0 - self.DELAY) / self.DURATION, 0, 1)))
+        return [(pc + self.ARM * u, e, k), (pc - self.ARM * u, -e, k)]
+
+
 class Overlay:
     """Draws, on the viewer's scene, everything that lives in the target port
     frame F mapped to world with the current target pose (so it turns with it):
@@ -421,6 +509,38 @@ class Overlay:
         else:
             self._set("fmt", None)
 
+        sd = getattr(self, "spindown", None)
+        plumes = sd.plumes(self.ms.data.time) if sd is not None and sd.t0 is not None else []
+        segs_all = []
+        for o, e, k_ in plumes:
+            e1 = np.cross(e, [0.0, 0.0, 1.0] if abs(e[2]) < 0.9 else [1.0, 0.0, 0.0])
+            e1 /= np.linalg.norm(e1)
+            e2 = np.cross(e, e1)
+            rng = np.random.default_rng()
+            n_ = 24
+            ang = rng.uniform(0, 2 * np.pi, n_)
+            spread = rng.uniform(0.0, 0.35, n_)
+            length = (2.0 + 8.0 * k_) * rng.uniform(0.6, 1.0, n_)
+            ends = o + length[:, None] * (e + spread[:, None] * (np.cos(ang)[:, None] * e1
+                                                                 + np.sin(ang)[:, None] * e2))
+            segs_all.append(np.stack([np.repeat(o[None], n_, 0), ends], 1))
+        if segs_all:
+            flat = self._render(np.concatenate(segs_all).reshape(-1, 3)).reshape(-1, 2, 3)
+            self._set("plume", lambda: self.server.scene.add_line_segments(
+                "/local_scene/dock/plume", flat, colors=(255, 210, 140), line_width=2.0))
+        else:
+            self._set("plume", None)
+        if sd is not None and sd.t0 is not None:
+            frac, _ = sd.profile(self.ms.data.time)
+            state = ("holding" if self.ms.data.time < sd.t0 + sd.DELAY
+                     else "de-spinning" if frac > 1e-6 else "at rest")
+            self.readout.content = (
+                f"**{ms.label}**  \n**DOCKED: stack {state}**  \n"
+                f"**spin** = {np.degrees(sd.rate):.3f} deg/s ({np.degrees(sd.rate) / 6:.3f} rpm)  \n"
+                f"**mission delta-v** = {dv:.3f} m/s  \n"
+                f"de-spin shown over {sd.DURATION:.0f} s; an RCS couple of 2 x {THRUST_MAX:.0f} N "
+                f"at +-{sd.ARM:g} m ({sd.torque:.0f} N m) would take {sd.real_time / 60:.0f} min")
+            return
         a_max = U_MAX / MASS
         n_ok = sum(x["success"] for x in ms.solves)
         last = ms.solves[-1]["solve_time"] if ms.solves else 0.0
@@ -439,7 +559,7 @@ class Overlay:
         )
 
 
-def view(ms, speed=25.0, port=8080):
+def view(ms, speed=25.0, port=8080, spindown=False):
     """Live 3D view in the browser (mjorbit viewer) with the plan overlays."""
     from viewer import MjOrbitViewer
     from viewer.viewer import _SPEED_OPTIONS
@@ -454,11 +574,27 @@ def view(ms, speed=25.0, port=8080):
     v._speed = _SPEED_OPTIONS[v._speed_index]
     v._speed_md.content = v._speed_markdown()
     overlay = Overlay(v, ms)
+    sd = overlay.spindown = SpinDown(ms) if spindown else None
     print(f"Open http://localhost:{port} in your browser (Ctrl+C here to stop). Don't press Reset.")
     said = set()
     acc = dict(dv=0.0, l1=0.0, drawn=-np.inf, t=None)
 
     def step(data, t):
+        if sd is not None and ms.docked:  # epilogue: rigid latch, de-spin, no control
+            first = sd.t0 is None
+            sd.apply(data.time)
+            if first:
+                print(f"t = {data.time:6.0f} s  de-spin: {np.degrees(sd.w0):.2f} deg/s -> 0 over "
+                      f"{sd.DURATION:.0f} s (real Soyuz thrusters: {sd.real_time / 60:.0f} min); "
+                      "viewer slowed to 5x", flush=True)
+                i = min(range(len(_SPEED_OPTIONS)), key=lambda k: abs(_SPEED_OPTIONS[k] - 5.0))
+                if v._speed > _SPEED_OPTIONS[i]:
+                    v._speed_index, v._speed = i, _SPEED_OPTIONS[i]
+                    v._speed_md.content = v._speed_markdown()
+            if data.time - acc["drawn"] >= 0.2:
+                acc["drawn"] = data.time
+                overlay.update(acc["dv"], acc["l1"])
+            return np.zeros(len(data.ctrl))
         ctrl = ms(data.time)
         if acc["t"] is not None:  # previous step's thrust over the elapsed time
             h = data.time - acc["t"]
@@ -477,7 +613,7 @@ def view(ms, speed=25.0, port=8080):
     v.run(duration=None, action_fn=step)
 
 
-def main(scene=soyuz_scene, meet=MEET, target="Soyuz"):
+def main(scene=soyuz_scene, meet=MEET, target="Soyuz", spindown=False):
     ap = argparse.ArgumentParser()
     ap.add_argument("--start", type=float, nargs=3, default=(-40.0, -70.0, 5.0),
                     help="chaser port position at spawn, world frame (m)")
@@ -491,7 +627,7 @@ def main(scene=soyuz_scene, meet=MEET, target="Soyuz"):
 
     ms = Mission(np.asarray(args.start, float), args.spin, args.tumble, scene, meet, target)
     if args.viewer:
-        view(ms, args.speed, args.port)
+        view(ms, args.speed, args.port, spindown)
         return
     tic = time.perf_counter()
     dv, dv_l1 = run(ms)
