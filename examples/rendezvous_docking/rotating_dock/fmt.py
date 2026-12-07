@@ -1,11 +1,11 @@
 """FMT* warm start: a quick, low-fuel, collision-free path to the meet point.
 
 Copy of final_docking's soyuz_roll_fmt.py, planned in the target port frame F
-(frame.py) instead of the world frame. Fast Marching Tree (Starek et al.,
+(target_frame.py) instead of the world frame. Fast Marching Tree (Starek et al.,
 arXiv 1601.00042, Alg. 1):
 
   state     x = [r, v], chaser port relative to the target port in F (m, m/s)
-  dynamics  rho'' = M rho + W rho',  rho = r + c  (frame.py), with the target
+  dynamics  rho'' = M rho + W rho',  rho = r + c  (target_frame.py), with the target
             spin and the gravity gradient frozen at plan time (IPOPT then
             uses the time-varying model)
   samples   Halton points in a box of positions, kept if they are outside the
@@ -35,7 +35,7 @@ B = np.vstack([np.zeros((3, 3)), np.eye(3)])
 
 class FMT:
     def __init__(self, M, W, c, free, n=400, j_max=0.3, v_max=0.2, seed=0):
-        """M, W: frame.py's matrices at plan time; c: target port relative to its
+        """M, W: target_frame.py's matrices at plan time; c: target port relative to its
         CoM (F). free(P) -> bool array, True if the positions P (k, 3) are outside
         the keep-out zones."""
         self.free, self.n, self.j_max, self.v_max, self.seed = free, n, j_max, v_max, seed

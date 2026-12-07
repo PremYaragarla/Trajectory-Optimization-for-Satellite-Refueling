@@ -2,12 +2,12 @@
 """Minimum-fuel trajectory with CasADi + IPOPT (direct multiple shooting).
 
 Copy of final_docking's soyuz_roll_ipopt.py, planned in the target port frame F
-(frame.py) instead of the world frame:
+(target_frame.py) instead of the world frame:
 
   state     x = [r, v], chaser port relative to the target port in F (m, m/s)
   control   u = u+ - u- (N, F axes), 0 <= u+, u- <= U_MAX per axis. U_MAX =
             400/sqrt(3) N, so the thrust fits the +-400 N body thrusters at any attitude
-  dynamics  r'' = M_k (r + c) + W_k r' + u / m   (frame.py: CW gravity gradient
+  dynamics  r'' = M_k (r + c) + W_k r' + u / m   (target_frame.py: CW gravity gradient
             seen in F + the frame's rotation), M, W and u constant per interval.
             Each interval is then linear, so its exact step x+ = Phi x + Gam u + g
             (frame.discretize, computed outside the NLP) is the constraint: exact

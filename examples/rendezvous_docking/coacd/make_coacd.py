@@ -6,7 +6,7 @@ hulls fill the gaps between modules and arrays. CoACD splits each mesh into
 convex pieces that follow the real shape. Needs numpy and coacd only:
 
     pip install coacd
-    python examples/Project/coacd/make_coacd.py [--threshold 0.03]
+    python examples/rendezvous_docking/coacd/make_coacd.py [--threshold 0.03]
 """
 
 import argparse

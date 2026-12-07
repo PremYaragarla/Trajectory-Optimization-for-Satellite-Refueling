@@ -54,5 +54,5 @@ examples/ppo/logs/
 *Zone.Identifier
 
 # Temporary XML written by compile_model() / make_sim() if a run is killed
-examples/Project/tmp*.xml
-examples/Project/rendezvous_planner/tmp*.xml
+examples/rendezvous_docking/tmp*.xml
+examples/rendezvous_docking/corridor_planner/tmp*.xml

@@ -13,10 +13,10 @@ rigid, the chaser's thruster plume fires against the spin and the spin ramps to
 zero, compressed into 2 minutes, with the real duration for the Soyuz's
 thrusters in the sidebar.
 
-    pixi run python examples/Project/rotating_dock/endurance_dock.py                 # 1 deg/s roll
-    pixi run python examples/Project/rotating_dock/endurance_dock.py --spin 3
-    pixi run python examples/Project/rotating_dock/endurance_dock.py --tumble 0.5 0.5 1
-    pixi run python examples/Project/rotating_dock/endurance_dock.py --viewer --port 8091
+    pixi run python examples/rendezvous_docking/rotating_dock/endurance_dock.py  # 1 deg/s roll
+    pixi run python examples/rendezvous_docking/rotating_dock/endurance_dock.py --spin 3
+    pixi run python examples/rendezvous_docking/rotating_dock/endurance_dock.py --tumble 0.5 0.5 1
+    pixi run python examples/rendezvous_docking/rotating_dock/endurance_dock.py --viewer --port 8091
 """
 
 from __future__ import annotations

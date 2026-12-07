@@ -3,14 +3,14 @@
 
 Copy of final_docking's soyuz_roll_dock.py. The pipeline is the same; what
 changes is that everything is planned and tracked in the target port frame F
-(frame.py), so the target may roll about its docking axis (--spin) or tumble
+(target_frame.py), so the target may roll about its docking axis (--spin) or tumble
 about any axis (--tumble):
 
-  0. setup     two Soyuz on a 400 km orbit (scene.py); the target turns
+  0. setup     two Soyuz on a 400 km orbit (soyuz_scene.py); the target turns
   1. warm start  FMT* (fmt.py) in F from the chaser to the meet point, MEET m
                out on the docking axis and at rest in F, outside the keep-out
                spheres (both constant in F)
-  2. approach  IPOPT (ipopt.py, "keepout") re-solved every REPLAN s to reach
+  2. approach  IPOPT (solver.py, "keepout") re-solved every REPLAN s to reach
                the meet point at T1, warm-started by FMT* and then by its last
                plan. The chaser attitude follows the target port the whole
                time, so its own keep-out sphere offset is constant in F too.
@@ -27,10 +27,10 @@ Holding still in F off the spin axis costs thrust: a point d m from the CoM
 needs w_perp^2 d of acceleration (w_perp: spin across the docking axis). The
 summary prints it against the thrust authority.
 
-    pixi run python examples/Project/rotating_dock/dock.py                     # 1 deg/s roll
-    pixi run python examples/Project/rotating_dock/dock.py --spin 10
-    pixi run python examples/Project/rotating_dock/dock.py --tumble 1 0.5 0.5  # deg/s, body axes
-    pixi run python examples/Project/rotating_dock/dock.py --viewer
+    pixi run python examples/rendezvous_docking/rotating_dock/dock.py                     # 1 deg/s roll
+    pixi run python examples/rendezvous_docking/rotating_dock/dock.py --spin 10
+    pixi run python examples/rendezvous_docking/rotating_dock/dock.py --tumble 1 0.5 0.5  # deg/s, body axes
+    pixi run python examples/rendezvous_docking/rotating_dock/dock.py --viewer
 """
 
 from __future__ import annotations
@@ -40,11 +40,11 @@ import time
 
 import mujoco
 import numpy as np
-import scene as soyuz_scene
+import soyuz_scene
 from fmt import FMT
-from frame import TargetFrame, cross, discretize, relative_state
-from ipopt import N, Solver
-from scene import MASS, THRUST_MAX, TORQUE_MAX
+from solver import N, Solver
+from soyuz_scene import MASS, THRUST_MAX, TORQUE_MAX
+from target_frame import TargetFrame, cross, discretize, relative_state
 
 from mjorbit import OrbitInit, mjo_forward, mjo_step
 from mjorbit.constants import GM_EARTH, R_EARTH
@@ -143,7 +143,7 @@ class Mission:
     def __init__(self, start, spin_deg_s=SPIN, tumble_deg_s=None, scene=soyuz_scene, meet=MEET,
                  target="Soyuz"):
         # --- 0. setup -------------------------------------------------------------
-        # scene: a module with Scene and orbit_model (scene.py, endurance_scene.py)
+        # scene: a module with Scene and orbit_model (soyuz_scene.py, endurance_scene.py)
         self.sc = sc = scene.Scene()
         self.meet, self.target = meet, target
         self.r_eci, self.v_eci = circular_orbit()

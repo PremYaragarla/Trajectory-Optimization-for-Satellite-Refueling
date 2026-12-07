@@ -75,7 +75,7 @@ def attitude_error(q, q_ref):
 
 
 class PlanTracker:
-    """action_fn(data, t) -> ctrl. The plan is in the target frame F (target.py);
+    """action_fn(data, t) -> ctrl. The plan is in the target frame F (target_frame.py);
     F is taken from the target's MEASURED pose and rate, so the chaser follows
     the plan relative to the target even if its spin differs from the prediction.
     Translation: planned thrust + PD on the planned state, in F, turned to the

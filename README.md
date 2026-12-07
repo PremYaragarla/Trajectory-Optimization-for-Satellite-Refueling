@@ -26,23 +26,23 @@ this section is upstream mjorbit documentation and still applies.
 git clone https://github.com/PremYaragarla/Trajectory-Optimization-for-Satellite-Refueling.git
 cd Trajectory-Optimization-for-Satellite-Refueling
 pixi install                      # all dependencies are pinned in pixi.toml / pixi.lock
-pixi run python examples/Project/collision_avoidance.py
+pixi run python examples/rendezvous_docking/mppi_iss_dock.py
 ```
 
 Open the printed URL (normally **http://localhost:8080**; from WSL,
 `explorer.exe http://localhost:8080`).
 
-The work lives in [`examples/Project/`](examples/Project/) (see its
-[README](examples/Project/README.md); the full write-up with results is
-[PIPELINE.md](examples/Project/PIPELINE.md)). The scenes reuse the upstream ISS and
+The work lives in [`examples/rendezvous_docking/`](examples/rendezvous_docking/) (see its
+[README](examples/rendezvous_docking/README.md); the full write-up with results is
+[PIPELINE.md](examples/rendezvous_docking/PIPELINE.md)). The scenes reuse the upstream ISS and
 Soyuz meshes in `examples/docking/assets/`.
 
 | Path | What it does |
 |---|---|
-| `collision_avoidance.py` | Soyuz → tumbling ISS. MPPI (fuel cost, keep-out sphere) to a hold point on the docking axis, hold, final approach along the turning axis, latch; PD attitude on the wheels; delta-v readout. Viewer or `--headless`. |
-| `soyuz_roll_pipeline.py` | FMT* warm start + IPOPT re-solved every 10 s in the target frame, MPPI within 1 m of the keep-out sphere, then hold/dock (final_docking's two-Soyuz scene). `--viewer`, `--compare`. |
-| `soyuz_roll_mppi.py` / `.xml` | That scene for the MPPI controller; MPPI alone, and `--compare` against final_docking. |
-| `rendezvous_planner/` | Collision-free minimum-fuel rendezvous to the ISS hold point: FMT* (or RRT) warm start, IPOPT with safe-corridor planes on the CoACD hulls, planned in the tumbling target's frame, flown in mjorbit. |
+| `mppi_iss_dock.py` | Soyuz → tumbling ISS. MPPI (fuel cost, keep-out sphere) to a hold point on the docking axis, hold, final approach along the turning axis, latch; PD attitude on the wheels; delta-v readout. Viewer or `--headless`. |
+| `hybrid_soyuz_roll.py` | FMT* warm start + IPOPT re-solved every 10 s in the target frame, MPPI within 1 m of the keep-out sphere, then hold/dock (final_docking's two-Soyuz scene). `--viewer`, `--compare`. |
+| `mppi_soyuz_roll.py` / `.xml` | That scene for the MPPI controller; MPPI alone, and `--compare` against final_docking. |
+| `corridor_planner/` | Collision-free minimum-fuel rendezvous to the ISS hold point: FMT* (or RRT) warm start, IPOPT with safe-corridor planes on the CoACD hulls, planned in the tumbling target's frame, flown in mjorbit. |
 | `rotating_dock/` | final_docking's FMT* + IPOPT mission, planned in the target's rotating frame so the target can roll or tumble about any axis (`--spin`, `--tumble WX WY WZ`). |
 | `coacd/` | CoACD convex decomposition of the ISS collision meshes (`make_coacd.py`) and the 97 generated pieces (`iss_coacd/`). |
 

@@ -1,13 +1,13 @@
-# rendezvous_planner
+# corridor_planner
 
 Collision-free, minimum-fuel approach of a Soyuz to a hold point 30 m out on the
 ISS docking axis. It plans the route, optimizes it, flies it in mjorbit, and
 shows the result in the browser.
 
 ```bash
-pixi run python examples/Project/rendezvous_planner/run.py              # then http://localhost:8080
-pixi run python examples/Project/rendezvous_planner/run.py --compare    # + baseline, warm vs cold
-pixi run python examples/Project/rendezvous_planner/run.py --no-viewer  # headless
+pixi run python examples/rendezvous_docking/corridor_planner/run.py              # then http://localhost:8080
+pixi run python examples/rendezvous_docking/corridor_planner/run.py --compare    # + baseline, warm vs cold
+pixi run python examples/rendezvous_docking/corridor_planner/run.py --no-viewer  # headless
 ```
 
 | File | Contents |
@@ -17,7 +17,7 @@ pixi run python examples/Project/rendezvous_planner/run.py --no-viewer  # headle
 | `collision.py` | Collision model; `CollisionChecker` (port geometry, docking attitude, `is_free`, `edge_free`) |
 | `fmt.py` | `FastTree`: FMT* under the rotating-frame CW model (the warm start; `--planner fmt`, default) |
 | `rrt.py` | `rrt_connect`, `shortcut`, `time_parameterize` (the older warm start; `--planner rrt`) |
-| `target.py` | `TargetMotion`: the target's predicted rotation and the target-frame dynamics |
+| `target_frame.py` | `TargetMotion`: the target's predicted rotation and the target-frame dynamics |
 | `solver.py` | `TrajectorySolver`: CW dynamics, RK4 multiple shooting, L1 fuel, CasADi/IPOPT, optional keep-out sphere or corridor planes |
 | `corridor.py` | `Corridor`: separating-plane LPs, pruning, exact gap check |
 | `tracking.py` | `make_sim` (mjorbit with J2/drag/SRP/magnetic), `PlanTracker` (feedforward + PD, attitude PD), `fly` |

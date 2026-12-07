@@ -3,7 +3,7 @@
     FMT* (or RRT-Connect -> shortcut -> timing) warm start -> corridor SCP (IPOPT)
     -> fly the best plan in mjorbit -> browser viewer
 
-    pixi run python examples/Project/rendezvous_planner/run.py \
+    pixi run python examples/rendezvous_docking/corridor_planner/run.py \
         [--planner rrt] [--compare] [--no-viewer]
 
 --compare also solves the keep-out-sphere baseline and times warm vs cold starts.
@@ -28,7 +28,7 @@ from corridor import Corridor
 from fmt import FastTree, warm_start
 from rrt import rrt_connect, shortcut, time_parameterize
 from solver import TrajectorySolver
-from target import TargetMotion
+from target_frame import TargetMotion
 from tracking import fly, reference_orbit
 
 

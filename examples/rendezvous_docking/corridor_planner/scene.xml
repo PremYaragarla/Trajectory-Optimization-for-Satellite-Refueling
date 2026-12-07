@@ -1,5 +1,5 @@
 <!-- ISS (target) + Soyuz (chaser) for the rendezvous planner. Same bodies, masses,
-     ports and actuators as ../collision_avoidance.xml; the ISS collision geometry
+     ports and actuators as ../mppi_iss_dock.xml; the ISS collision geometry
      is the 97 CoACD convex pieces in ../coacd/iss_coacd/ (made by ../coacd/make_coacd.py).
      Units: m, kg, s. Contact is off: collisions are only queried, never simulated. -->
 <mujoco model="rendezvous">

@@ -1,8 +1,8 @@
-<mujoco model="soyuz_roll_mppi">
+<mujoco model="mppi_soyuz_roll">
   <!-- The final_docking scene (soyuz_roll_scene.py there): two Soyuz on a 400 km
        orbit, the target rolling about its docking axis (its CoM is on that axis),
        chaser port spawned at (-40, -70, 5) m, docked attitude from the start.
-       Body, site and sensor names follow collision_avoidance.xml so its MPPI /
+       Body, site and sensor names follow mppi_iss_dock.xml so its MPPI /
        PD / docking controller runs unchanged: the TARGET Soyuz is "iss_main"
        and the CHASER Soyuz is "soyuz". Differences from final_docking: the
        thrusters are world-frame (refsite) at +-400/sqrt(3) N per axis (the box
@@ -23,7 +23,7 @@
       <inertial pos="1.5 0.2358 -0.067" mass="7000" diaginertia="1.0e4 3.0e4 3.0e4"/>
       <attach model="soyuz_model" body="Soyuz_lowpoly" prefix="target_"/>
       <!-- Port frame: x points into the target (approach along -x), as in
-           collision_avoidance.xml. -->
+           mppi_iss_dock.xml. -->
       <body name="iss_dock_port" pos="5.7 0.2358 -0.067" quat="0 0 0 1">
         <site name="iss_dock_site" size="0.2" rgba="1 0 0 1"/>
       </body>

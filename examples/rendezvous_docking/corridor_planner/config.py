@@ -14,7 +14,7 @@ ORBIT_ALT_KM, ORBIT_INC_DEG = 400.0, 51.6  # circular reference orbit the ISS si
 # Target's initial angular velocity, in its body frame (deg/s). The docking axis
 # is body -x through the CoM, so spin about x is the easy case (the chaser only
 # rolls) and spin about y or z moves the port on a circle. Off a principal axis
-# the target tumbles; the planner predicts that torque-free (target.py).
+# the target tumbles; the planner predicts that torque-free (target_frame.py).
 TARGET_SPIN_DEG_S = (0.0, 0.0, 0.2)
 
 # Chaser (as in scene.xml)

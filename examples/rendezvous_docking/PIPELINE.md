@@ -1,6 +1,6 @@
 # Soyuz rendezvous and docking with a rotating target
 
-This document explains everything in `examples/Project/`. It covers the
+This document explains everything in `examples/rendezvous_docking/`. It covers the
 problem, the two dynamics models, each method (what it does, the math, the
 settings), how they compare, what is known to be weak, and where to go next.
 
@@ -22,9 +22,9 @@ settings), how they compare, what is known to be weak, and where to go next.
 2. [Where everything lives](#2-where-everything-lives)
 3. [Frames, units and the two dynamics models](#3-frames-units-and-the-two-dynamics-models)
 4. [Collision geometry (CoACD, keep-out spheres)](#4-collision-geometry-coacd-keep-out-spheres)
-5. [Method A: MPPI + hold + dock (`collision_avoidance.py`)](#5-method-a-mppi--hold--dock-collision_avoidancepy)
-6. [Method B: rendezvous planner (`rendezvous_planner/`)](#6-method-b-rendezvous-planner-rendezvous_planner)
-7. [Method C: FMT\* + IPOPT + MPPI (`soyuz_roll_pipeline.py`)](#7-method-c-fmt--ipopt--mppi-soyuz_roll_pipelinepy)
+5. [Method A: MPPI + hold + dock (`mppi_iss_dock.py`)](#5-method-a-mppi--hold--dock-collision_avoidancepy)
+6. [Method B: rendezvous planner (`corridor_planner/`)](#6-method-b-rendezvous-planner-corridor_planner)
+7. [Method C: FMT\* + IPOPT + MPPI (`hybrid_soyuz_roll.py`)](#7-method-c-fmt--ipopt--mppi-soyuz_roll_pipelinepy)
 8. [Method D: rotating-frame docking (`rotating_dock/`)](#8-method-d-rotating-frame-docking-rotating_dock)
    1. [Overview](#81-overview) ·
    2. [Scene](#82-the-scene-scenepy-endurance_scenepy) ·
@@ -61,8 +61,8 @@ Two scenes are used:
 
 | Scene | Target | Chaser start | Perturbations | Used by |
 |---|---|---|---|---|
-| ISS (`collision_avoidance.xml`, `rendezvous_planner/scene.xml`) | ISS, 420 t, tumbling (default (0.1, 0.2, 0.3) °/s for MPPI, 0.2 °/s about z for the planner) | ~80 m away, beside the station | J2, drag, SRP, magnetic on | Methods A, B |
-| Two Soyuz (`soyuz_roll_mppi.xml`, `rotating_dock/scene.py`), from the `final_docking` branch | Soyuz, 7 t, J = diag(1e4, 3e4, 3e4) kg·m², CoM on its docking axis; rolls (`--spin`) or tumbles (`--tumble`) | port at (−40, −70, 5) m, at rest | off (as in final_docking) | Methods C, D, and the final_docking comparison |
+| ISS (`mppi_iss_dock.xml`, `corridor_planner/scene.xml`) | ISS, 420 t, tumbling (default (0.1, 0.2, 0.3) °/s for MPPI, 0.2 °/s about z for the planner) | ~80 m away, beside the station | J2, drag, SRP, magnetic on | Methods A, B |
+| Two Soyuz (`mppi_soyuz_roll.xml`, `rotating_dock/soyuz_scene.py`), from the `final_docking` branch | Soyuz, 7 t, J = diag(1e4, 3e4, 3e4) kg·m², CoM on its docking axis; rolls (`--spin`) or tumbles (`--tumble`) | port at (−40, −70, 5) m, at rest | off (as in final_docking) | Methods C, D, and the final_docking comparison |
 | Endurance (`rotating_dock/endurance_scene.py`), from the `final_endurance` branch | Endurance ring, 500 t, 64 m, J = diag(1.468e8, 1.558e8, 2.777e8) kg·m², port on the hub 12.7 m from the CoM; rolls or tumbles | port at (−40, −70, 5) m, at rest | off | Method D, and the final_endurance comparison |
 
 `final_docking` (branch `origin/final_docking`, John Nitsos) is the reference.
@@ -75,38 +75,38 @@ port. It only handles a roll about the docking axis (§8).
 ## 2. Where everything lives
 
 ```
-examples/Project/
-├── collision_avoidance.py / .xml   Method A (also the shared MPPI controller)
-├── soyuz_roll_pipeline.py          Method C
-├── soyuz_roll_mppi.py / .xml       two-Soyuz scene for the MPPI controller (needed by C)
-├── rendezvous_planner/             Method B
-│   ├── run.py         pipeline: warm start → corridor SCP → fly → viewer
-│   ├── config.py      every setting
-│   ├── target.py      TargetMotion: predicted rotation, rotating-frame M, W
-│   ├── fmt.py         FastTree (FMT*) in the target frame, cost-to-go, warm_start
-│   ├── rrt.py         RRT-Connect, shortcut, time_parameterize (older warm start)
-│   ├── solver.py      TrajectorySolver: CasADi/IPOPT multiple shooting
-│   ├── corridor.py    separating-plane safe corridor
-│   ├── collision.py   CollisionChecker on the CoACD hulls
-│   ├── tracking.py    make_sim, PlanTracker, fly
-│   ├── viz.py         browser layers
-│   └── scene.xml      ISS (CoACD collision) + Soyuz
-├── rotating_dock/                  Method D
-│   ├── dock.py        mission (copy of final_docking's soyuz_roll_dock.py)
-│   ├── frame.py       TargetFrame: predicted rotation, M, W; relative_state
-│   ├── fmt.py         FMT* in the target frame (copy, modified)
-│   ├── ipopt.py       IPOPT in the target frame (copy, modified)
-│   ├── scene.py       two-Soyuz scene (copy)
-│   ├── endurance_dock.py   the same mission on the Endurance (+ post-dock spin-down in the viewer)
-│   └── endurance_scene.py  Endurance scene (from final_endurance)
-├── assets/endurance/  Endurance STL meshes (from final_endurance)
+examples/rendezvous_docking/
+├── mppi_iss_dock.py / .xml     Method A (also the shared MPPI controller)
+├── corridor_planner/           Method B
+│   ├── run.py                  pipeline: warm start → corridor SCP → fly → viewer
+│   ├── config.py               every setting
+│   ├── target_frame.py         TargetMotion: predicted rotation, rotating-frame M, W
+│   ├── fmt.py                  FastTree (FMT*) in the target frame, cost-to-go, warm_start
+│   ├── rrt.py                  RRT-Connect, shortcut, time_parameterize (older warm start)
+│   ├── solver.py               TrajectorySolver: CasADi/IPOPT multiple shooting
+│   ├── corridor.py             separating-plane safe corridor
+│   ├── collision.py            CollisionChecker on the CoACD hulls
+│   ├── tracking.py             make_sim, PlanTracker, fly
+│   ├── viz.py                  browser layers
+│   └── scene.xml               ISS (CoACD collision) + Soyuz
+├── hybrid_soyuz_roll.py        Method C
+├── mppi_soyuz_roll.py / .xml   two-Soyuz scene for the MPPI controller (needed by C)
+├── rotating_dock/              Method D
+│   ├── dock.py                 mission (copy of final_docking's soyuz_roll_dock.py)
+│   ├── target_frame.py         TargetFrame: predicted rotation, M, W; relative_state
+│   ├── fmt.py                  FMT* in the target frame (copy, modified)
+│   ├── solver.py               IPOPT in the target frame (copy, modified)
+│   ├── soyuz_scene.py          two-Soyuz scene (copy)
+│   ├── endurance_dock.py       the same mission on the Endurance (+ post-dock spin-down in the viewer)
+│   └── endurance_scene.py      Endurance scene (from final_endurance)
+├── assets/endurance/           Endurance STL meshes (from final_endurance)
 └── coacd/
-    ├── make_coacd.py  offline CoACD decomposition of the ISS collision meshes
-    └── iss_coacd/     97 convex pieces + ISS_coacd.xml
+    ├── make_coacd.py           offline CoACD decomposition of the ISS collision meshes
+    └── iss_coacd/              97 convex pieces + ISS_coacd.xml
 ```
 
 All scenes load the upstream ISS and Soyuz meshes from `examples/docking/assets/`. Nothing
-outside `examples/Project/` was changed, apart from the README, a comment in
+outside `examples/rendezvous_docking/` was changed, apart from the README, a comment in
 `pixi.toml`, and `.gitignore`.
 
 ---
@@ -151,8 +151,8 @@ r'' = G_F (r + c) − ω × (ω × (r + c)) − ω' × (r + c) − 2 ω × r' + 
   (angular acceleration) and Coriolis.
 - **With ω = 0, M = G and W = 0.** This is exactly the world-frame model.
 - **`ω(t)` is predicted** from the measured target state with Euler's
-  equations: torque-free in `rotating_dock/frame.py`, plus the
-  gravity-gradient torque in `rendezvous_planner/target.py`. `ω` is re-measured
+  equations: torque-free in `rotating_dock/target_frame.py`, plus the
+  gravity-gradient torque in `corridor_planner/target_frame.py`. `ω` is re-measured
   at every re-plan.
 
 **Which model to use.** Pick the frame in which the constraints are constant.
@@ -229,7 +229,7 @@ these meshes.
 
 ---
 
-## 5. Method A: MPPI + hold + dock (`collision_avoidance.py`)
+## 5. Method A: MPPI + hold + dock (`mppi_iss_dock.py`)
 
 The Soyuz approaches the tumbling ISS, with all perturbations on.
 
@@ -278,12 +278,12 @@ is how Methods C and the MPPI comparison reuse it.
 
 ---
 
-## 6. Method B: rendezvous planner (`rendezvous_planner/`)
+## 6. Method B: rendezvous planner (`corridor_planner/`)
 
 This flies the Soyuz to a hold point 30 m out on the ISS docking axis, with a
 10 m hull clearance, as one fuel-optimal plan.
 
-1. **Target motion** (`target.py`). `TargetMotion` predicts the ISS rotation:
+1. **Target motion** (`target_frame.py`). `TargetMotion` predicts the ISS rotation:
    Euler's equations with the gravity-gradient torque, RK4 at 0.5 s. It gives
    `M(t)`, `W(t)` (§3), and the start velocity in F of a chaser at rest in the
    world.
@@ -321,13 +321,13 @@ This flies the Soyuz to a hold point 30 m out on the ISS docking axis, with a
 
 ---
 
-## 7. Method C: FMT\* + IPOPT + MPPI (`soyuz_roll_pipeline.py`)
+## 7. Method C: FMT\* + IPOPT + MPPI (`hybrid_soyuz_roll.py`)
 
 This runs on the two-Soyuz scene.
 
-1. **FMT\*** (`rendezvous_planner/fmt.py`) plans once, in the target port
+1. **FMT\*** (`corridor_planner/fmt.py`) plans once, in the target port
    frame, around the keep-out sphere to the 20 m hold point.
-2. **Transfer.** IPOPT (`rendezvous_planner/solver.py` with
+2. **Transfer.** IPOPT (`corridor_planner/solver.py` with
    `keep_out_com=True`) is re-solved every 10 s to the same arrival time. It
    is warm-started by FMT\* first and then by the previous plan shifted in
    time; no rotation is needed because F is fixed to the target. The chaser
@@ -389,12 +389,12 @@ Settings (`dock.py` module constants):
 | `ipopt.N` | 40 | shooting intervals per solve |
 | `frame.STEP` | 0.5 s | attitude prediction step |
 
-### 8.2 The scene (`scene.py`, `endurance_scene.py`)
+### 8.2 The scene (`soyuz_scene.py`, `endurance_scene.py`)
 
 - **XML inline.** Each scene module holds its MuJoCo XML as a string and
   writes it once to the temp folder (`scene_path()`). The Soyuz mesh comes from
   `examples/docking/assets/Soyuz`; the Endurance meshes from
-  `examples/Project/assets/endurance`.
+  `examples/rendezvous_docking/assets/endurance`.
 - **Target:** a passive free body.
   - Soyuz: 7 t, J = diag(1e4, 3e4, 3e4) kg·m², CoM on its docking axis, port
     toward +x.
@@ -420,7 +420,7 @@ Settings (`dock.py` module constants):
   angular velocity of both port sites, in world axes, from
   `mj_objectVelocity` on a private `MjData`.
 
-### 8.3 The target-frame model (`frame.py`)
+### 8.3 The target-frame model (`target_frame.py`)
 
 **`TargetFrame(sc, data, r_eci, v_eci)`** takes a snapshot of the target and
 predicts F from it. It stores:
@@ -510,7 +510,7 @@ Based on Starek et al. (arXiv 1601.00042), Algorithm 1, with two-impulse edges.
 - **Use.** The first approach solve takes FMT\*'s states at its nodes, and each
   impulse spread over one interval as thrust `m Δv / Δt`.
 
-### 8.5 The IPOPT trajectory optimisation (`ipopt.py`)
+### 8.5 The IPOPT trajectory optimisation (`solver.py`)
 
 One CasADi `Opti` problem per mode, built once and reused. Everything that
 changes between solves is a parameter.
@@ -645,15 +645,15 @@ the film's docking scene, not part of the mission or its Δv.
 
 | File | Function / class | What it does |
 |---|---|---|
-| `scene.py` | `Scene` | model, body/joint indices, port and docking axis, keep-out spheres |
+| `soyuz_scene.py` | `Scene` | model, body/joint indices, port and docking axis, keep-out spheres |
 | | `Scene.ports` | world position, velocity, orientation, angular velocity of both ports |
 | | `orbit_model` | mjorbit model, orbital motion on, perturbations off |
 | `endurance_scene.py` | (same interface) | the Endurance target |
-| `frame.py` | `TargetFrame` | torque-free prediction of the target; `R_at`, `matrices` |
+| `target_frame.py` | `TargetFrame` | torque-free prediction of the target; `R_at`, `matrices` |
 | | `discretize`, `expm` | exact per-interval step |
 | | `relative_state`, `cross`, `rotation`, `skew` | state in F; small helpers |
 | `fmt.py` | `FMT.steer`, `arc`, `costs`, `samples`, `plan` | two-impulse edges, inertial-rest samples, FMT\* tree |
-| `ipopt.py` | `Solver(mass, u_max, mode)`, `Solver.solve` | the NLP of §8.5 |
+| `solver.py` | `Solver(mass, u_max, mode)`, `Solver.solve` | the NLP of §8.5 |
 | `dock.py` | `Mission.__init__` | setup and FMT\* |
 | | `Mission.solver`, `Mission.replan` | one solver per phase; the receding-horizon re-plan |
 | | `Mission.__call__` | phase logic, translation and attitude control |
@@ -668,7 +668,7 @@ the film's docking scene, not part of the mission or its Δv.
 
 | Step | final_docking (world frame) | rotating_dock (target frame) |
 |---|---|---|
-| Dynamics | `p'' = G(t) p + u/m` | `r'' = M_k (r + c) + W_k r' + u/m`, M/W from the predicted rotation (`frame.py`) |
+| Dynamics | `p'' = G(t) p + u/m` | `r'' = M_k (r + c) + W_k r' + u/m`, M/W from the predicted rotation (`target_frame.py`) |
 | FMT\* | Φ from frozen CW, velocities sampled near 0 | Φ from the frozen rotating-frame model, in ρ = r + c; velocities sampled near inertial rest |
 | IPOPT | one RK4 step per interval | exact step per interval (matrix exponential), passed as parameters |
 | Meet point / tube / spheres | fixed in world axes (valid only for a roll about the axis) | fixed in F (valid for any rotation) |
@@ -950,7 +950,7 @@ already covered by the cubic interpolation.
 - **The rotating frame is what makes tumbling targets possible.** It matches
   final_docking where both work (0.430 vs 0.429 m/s at 1 °/s), and docks the
   off-axis tumbles where final_docking cannot. The model is about 160 lines
-  (`frame.py`) plus small solver changes. Its four numerical requirements
+  (`target_frame.py`) plus small solver changes. Its four numerical requirements
   (§3) are now handled.
 - **MPPI's robustness was never actually tested.** Every run here is
   deterministic: perfect state, perfect target knowledge, no thruster errors.
@@ -1049,19 +1049,19 @@ with the targeted measures above.
 From the repository root:
 
 ```bash
-pixi run python examples/Project/collision_avoidance.py              # Method A, viewer (http://localhost:8080)
-pixi run python examples/Project/collision_avoidance.py --headless   # Method A, delta-v log
-pixi run python examples/Project/rendezvous_planner/run.py           # Method B, planner + viewer
-pixi run python examples/Project/rendezvous_planner/run.py --no-viewer
-pixi run python examples/Project/soyuz_roll_pipeline.py --spin 3     # Method C
-pixi run python examples/Project/soyuz_roll_pipeline.py --compare    # C vs MPPI alone, 0-10 deg/s
-pixi run python examples/Project/soyuz_roll_pipeline.py --viewer --spin 3 --port 8091
-pixi run python examples/Project/soyuz_roll_mppi.py --spin 3         # MPPI alone on the two-Soyuz scene
-pixi run python examples/Project/rotating_dock/dock.py --spin 1      # Method D
-pixi run python examples/Project/rotating_dock/dock.py --tumble 1 0.5 0.5
-pixi run python examples/Project/rotating_dock/dock.py --viewer --port 8091
-pixi run python examples/Project/rotating_dock/endurance_dock.py --spin 3   # Endurance target
-pixi run python examples/Project/rotating_dock/endurance_dock.py --spin 3 --viewer --port 8091   # + spin-down
+pixi run python examples/rendezvous_docking/mppi_iss_dock.py              # Method A, viewer (http://localhost:8080)
+pixi run python examples/rendezvous_docking/mppi_iss_dock.py --headless   # Method A, delta-v log
+pixi run python examples/rendezvous_docking/corridor_planner/run.py           # Method B, planner + viewer
+pixi run python examples/rendezvous_docking/corridor_planner/run.py --no-viewer
+pixi run python examples/rendezvous_docking/hybrid_soyuz_roll.py --spin 3     # Method C
+pixi run python examples/rendezvous_docking/hybrid_soyuz_roll.py --compare    # C vs MPPI alone, 0-10 deg/s
+pixi run python examples/rendezvous_docking/hybrid_soyuz_roll.py --viewer --spin 3 --port 8091
+pixi run python examples/rendezvous_docking/mppi_soyuz_roll.py --spin 3         # MPPI alone on the two-Soyuz scene
+pixi run python examples/rendezvous_docking/rotating_dock/dock.py --spin 1      # Method D
+pixi run python examples/rendezvous_docking/rotating_dock/dock.py --tumble 1 0.5 0.5
+pixi run python examples/rendezvous_docking/rotating_dock/dock.py --viewer --port 8091
+pixi run python examples/rendezvous_docking/rotating_dock/endurance_dock.py --spin 3   # Endurance target
+pixi run python examples/rendezvous_docking/rotating_dock/endurance_dock.py --spin 3 --viewer --port 8091   # + spin-down
 ```
 
 Comparing against final_docking itself needs its files. Check the branch out
@@ -1072,7 +1072,7 @@ git worktree add ../final_docking origin/final_docking
 ```
 
 ```bash
-pixi run python examples/Project/soyuz_roll_mppi.py --compare ../final_docking/examples/docking
+pixi run python examples/rendezvous_docking/mppi_soyuz_roll.py --compare ../final_docking/examples/docking
 ```
 
 From WSL, open viewers with `explorer.exe http://localhost:8080`.

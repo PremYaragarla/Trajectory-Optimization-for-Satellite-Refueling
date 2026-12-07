@@ -1,17 +1,17 @@
 """FMT* + IPOPT for the transfer, MPPI near the target, then hold and dock.
 
-Scene: soyuz_roll_mppi.xml (final_docking's two Soyuz, target rolling SPIN deg/s
+Scene: mppi_soyuz_roll.xml (final_docking's two Soyuz, target rolling SPIN deg/s
 about its docking axis). Pipeline:
 
-  1. FMT* warm start, once (rendezvous_planner/fmt.py) from the chaser to the
+  1. FMT* warm start, once (corridor_planner/fmt.py) from the chaser to the
      hold point (MEET m out on the docking axis, at rest), outside the keep-out
      sphere about the target CoM.
-  2. transfer  IPOPT (rendezvous_planner/solver.py, minimum L1 fuel, keep-out
+  2. transfer  IPOPT (corridor_planner/solver.py, minimum L1 fuel, keep-out
      sphere) re-solved every REPLAN s to the same arrival time, warm-started by
      FMT* and then by its last plan. Followed with the planned thrust + a PD on
      the planned state (dense reference), like final_docking.
   3. MPPI      once the chaser is within MPPI_CLEARANCE of the keep-out sphere,
-     collision_avoidance.make_controller takes over (its MPPI mean seeded with
+     mppi_iss_dock.make_controller takes over (its MPPI mean seeded with
      the rest of the IPOPT thrust): MPPI to the hold point, hold, final approach
      along the axis, latch.
 
@@ -20,9 +20,9 @@ stays valid while the target turns): r'' = M (r + c) + W r' + u / m with the
 target spin frozen at plan time and the gravity gradient turned with it
 (PortMotion). Run from the repository root:
 
-    pixi run python examples/Project/soyuz_roll_pipeline.py --spin 3
-    pixi run python examples/Project/soyuz_roll_pipeline.py --viewer --spin 3  # browser
-    pixi run python examples/Project/soyuz_roll_pipeline.py --compare     # vs MPPI alone
+    pixi run python examples/rendezvous_docking/hybrid_soyuz_roll.py --spin 3
+    pixi run python examples/rendezvous_docking/hybrid_soyuz_roll.py --viewer --spin 3  # browser
+    pixi run python examples/rendezvous_docking/hybrid_soyuz_roll.py --compare     # vs MPPI alone
 """
 
 from __future__ import annotations
@@ -32,15 +32,15 @@ import sys
 import time
 from pathlib import Path
 
-import collision_avoidance as ca
+import mppi_iss_dock as mppi
+import mppi_soyuz_roll as sr
 import mujoco
 import numpy as np
-import soyuz_roll_mppi as sr
 from scipy.linalg import expm
 
 from mjorbit import mjo_step
 
-sys.path.insert(0, str(Path(__file__).parent / "rendezvous_planner"))
+sys.path.insert(0, str(Path(__file__).parent / "corridor_planner"))
 from fmt import FastTree, warm_start  # noqa: E402
 from solver import TrajectorySolver, radial_directions  # noqa: E402
 
@@ -78,7 +78,7 @@ class Sensors:
 
 class PortMotion:
     """The target port frame F seen from now: M, W of r'' = M (r + c) + W r' + u/m
-    (rendezvous_planner/target.py) with the target spin frozen at its current
+    (corridor_planner/target_frame.py) with the target spin frozen at its current
     value; the gravity gradient follows the reference orbit and the turning frame."""
 
     def __init__(self, model, data, sensors, m):
@@ -124,11 +124,11 @@ class Pipeline:
         self.radius, self.hold, _ = sr.keep_out()
         self.sens = Sensors(self.model)
         self.mass = float(self.m.body("soyuz").subtreemass[0])
-        _, self.mppi = ca.make_controller(self.model, self.data, self.orbit, xml_path=sr.XML,
+        _, self.mppi = mppi.make_controller(self.model, self.data, self.orbit, xml_path=sr.XML,
                                           keep_out=(self.radius, self.hold),
                                           thrust_lim=sr.THRUST, compile_fn=sr.compile_model)
-        self.attitude = ca.AttitudePD(self.model, xml_path=sr.XML)
-        self.dv = ca.DeltaV(self.mass, sr.THRUST)
+        self.attitude = mppi.AttitudePD(self.model, xml_path=sr.XML)
+        self.dv = mppi.DeltaV(self.mass, sr.THRUST)
         self.goal = np.array([-self.hold, 0.0, 0.0])  # hold point in F (axis = -x)
         self.ipopt = TrajectorySolver(keep_out=self.radius, keep_out_com=True)
         self.solves, self.phase, self.handover = [], "transfer", None
@@ -218,7 +218,7 @@ def run_pipeline(spin_deg_s):
         data.ctrl[:] = pl(data.time)
         mjo_step(model, data)
         mode = pl.phase if pl.phase == "transfer" else pl.mppi.plan["mode"]
-        tick = round(data.time / ca.SIM_TIMESTEP) % 100 == 0
+        tick = round(data.time / mppi.SIM_TIMESTEP) % 100 == 0
         if mode in ("transfer", "approach", "hold") and tick:
             min_gap = min(min_gap, gap(np.asarray(data.qpos)))
         latch = pl.mppi.plan.get("latch")
@@ -247,15 +247,15 @@ def describe(spin, r):
 
 def view(spin_deg_s, port=8080):
     """Browser view: the IPOPT plan (orange, turning with the target) during the
-    transfer, then collision_avoidance's MPPI drawings and readout."""
+    transfer, then mppi_iss_dock's MPPI drawings and readout."""
     from viewer import MjOrbitViewer
 
     pl = Pipeline(spin_deg_s)
     viewer = MjOrbitViewer(pl.model, pl.data, port=port, show_earth=True, show_axes=True,
-                           track_camera=False,  # see soyuz_roll_mppi.view
+                           track_camera=False,  # see mppi_soyuz_roll.view
                            track_body="iss_main", camera_distance=50000.0, render_frame="eci")
     viewer.set_local_scene_scale(250.0)
-    horizon = ca.HorizonViz(viewer, pl.mppi.solver, ca.HORIZON_SAMPLES)
+    horizon = mppi.HorizonViz(viewer, pl.mppi.solver, mppi.HORIZON_SAMPLES)
     state = {"drawn": -np.inf, "handle": None, "mode": None}
 
     def draw_plan(data, t):
@@ -310,7 +310,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--spin", type=float, default=sr.SPIN)
     ap.add_argument("--compare", action="store_true",
-                    help="vs MPPI alone over soyuz_roll_mppi.SPINS")
+                    help="vs MPPI alone over mppi_soyuz_roll.SPINS")
     ap.add_argument("--viewer", action="store_true", help="browser view, http://localhost:PORT")
     ap.add_argument("--port", type=int, default=8080)
     args = ap.parse_args()

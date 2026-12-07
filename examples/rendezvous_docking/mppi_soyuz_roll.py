@@ -1,8 +1,8 @@
-"""collision_avoidance.py's MPPI docking controller on the final_docking scene.
+"""mppi_iss_dock.py's MPPI docking controller on the final_docking scene.
 
-The scene (soyuz_roll_mppi.xml) is final_docking's: two Soyuz on a 400 km orbit,
+The scene (mppi_soyuz_roll.xml) is final_docking's: two Soyuz on a 400 km orbit,
 the target rolling SPIN deg/s about its docking axis, chaser port spawned at
-(-40, -70, 5) m. The controller is collision_avoidance.make_controller,
+(-40, -70, 5) m. The controller is mppi_iss_dock.make_controller,
 unchanged: MPPI (fuel term, keep-out sphere about the target CoM) to the hold
 point, hold, final approach along the axis, latch. Matched to final_docking:
 
@@ -12,9 +12,9 @@ point, hold, final approach along the axis, latch. Matched to final_docking:
   * the keep-out sphere covers both hulls with >= SAFETY m to spare, the same
     margin final_docking adds to its two spheres
 
-    pixi run python examples/Project/soyuz_roll_mppi.py --spin 3            # headless
-    pixi run python examples/Project/soyuz_roll_mppi.py --viewer            # browser
-    pixi run python examples/Project/soyuz_roll_mppi.py --compare DIR       # vs final_docking
+    pixi run python examples/rendezvous_docking/mppi_soyuz_roll.py --spin 3  # headless
+    pixi run python examples/rendezvous_docking/mppi_soyuz_roll.py --viewer  # browser
+    pixi run python examples/rendezvous_docking/mppi_soyuz_roll.py --compare DIR  # vs final_docking
 
 --compare DIR runs final_docking's soyuz_roll_dock.py (DIR = its
 examples/docking folder, e.g. a `git worktree` of origin/final_docking) and
@@ -28,14 +28,14 @@ import sys
 import time
 from pathlib import Path
 
-import collision_avoidance as ca
+import mppi_iss_dock as mppi
 import mujoco
 import numpy as np
 
 from mjorbit import MjoSpec, OrbitInit, mjo_forward, mjo_step
 from mjorbit.constants import R_EARTH
 
-XML = Path(__file__).with_name("soyuz_roll_mppi.xml")
+XML = Path(__file__).with_name("mppi_soyuz_roll.xml")
 SPIN = 1.0  # deg/s, target roll rate about its docking axis
 SPINS = (0.0, 1.0, 3.0, 6.0, 10.0)  # --compare
 MEET = 20.0  # m, hold point distance from the target port (final_docking's meet point)
@@ -101,16 +101,16 @@ class HullGap:
 def setup(spin_deg_s):
     model, data, orbit, m = make_scene(spin_deg_s)
     radius, hold, _ = keep_out()
-    _, control = ca.make_controller(model, data, orbit, xml_path=XML, keep_out=(radius, hold),
+    _, control = mppi.make_controller(model, data, orbit, xml_path=XML, keep_out=(radius, hold),
                                     thrust_lim=THRUST, compile_fn=compile_model)
     return model, data, control, m
 
 
 def make_scene(spin_deg_s):
     """(model, data, orbit, plain MjModel) with the target rolling spin_deg_s."""
-    r_eci, v_eci = ca.circular_orbit_eci(R_EARTH + 400.0, np.deg2rad(51.6))
+    r_eci, v_eci = mppi.circular_orbit_eci(R_EARTH + 400.0, np.deg2rad(51.6))
     orbit = OrbitInit(R_eci=r_eci, V_eci=v_eci)
-    model = compile_model(ca.SIM_TIMESTEP)
+    model = compile_model(mppi.SIM_TIMESTEP)
     data = model.make_data(orbit=orbit)
     m = mujoco.MjModel.from_xml_path(str(XML))
     d = mujoco.MjData(m)
@@ -130,7 +130,7 @@ def run_mppi(spin_deg_s, log=print):
     while data.time < MAX_TIME:
         data.ctrl[:] = control(data, data.time)
         mjo_step(model, data)
-        k = round(data.time / ca.SIM_TIMESTEP)
+        k = round(data.time / mppi.SIM_TIMESTEP)
         if control.plan["mode"] in ("approach", "hold") and k % 100 == 0:
             min_gap = min(min_gap, gap(np.asarray(data.qpos)))
         latch = control.plan.get("latch")
@@ -201,7 +201,7 @@ def view(spin_deg_s):
                            track_camera=False, track_body="iss_main", camera_distance=50000.0,
                            render_frame="eci")
     viewer.set_local_scene_scale(250.0)
-    horizon = ca.HorizonViz(viewer, control.solver, ca.HORIZON_SAMPLES)
+    horizon = mppi.HorizonViz(viewer, control.solver, mppi.HORIZON_SAMPLES)
     last = ["approach"]
 
     def action(data, sim_time):

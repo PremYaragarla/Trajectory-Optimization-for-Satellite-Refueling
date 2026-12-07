@@ -111,7 +111,7 @@
        rotation without per-thruster bookkeeping. -->
   <actuator>
     <!-- Translation thrust in WORLD axes (refsite = world_ref), applied at the
-         Soyuz CoM. collision_avoidance.py keeps the attitude matched with a PD,
+         Soyuz CoM. mppi_iss_dock.py keeps the attitude matched with a PD,
          so this stands in for the body thrusters at that attitude. -->
     <motor name="thrust_x" site="soyuz_com" refsite="world_ref" gear="1 0 0 0 0 0"
            ctrlrange="-400 400" ctrllimited="true"/>
@@ -137,7 +137,7 @@
     <framequat name="soyuz_port_quat" objtype="site" objname="soyuz_dock_site"/>
     <framepos name="soyuz_port_rel" objtype="site" objname="soyuz_dock_site"
               reftype="site" refname="iss_dock_site"/>
-    <!-- Added for collision_avoidance.py: Soyuz port attitude/velocity relative
+    <!-- Added for mppi_iss_dock.py: Soyuz port attitude/velocity relative
          to the ISS port, and the Soyuz angular rate relative to the ISS port
          (zero when it turns with a tumbling ISS). -->
     <framequat name="soyuz_port_relquat" objtype="site" objname="soyuz_dock_site"

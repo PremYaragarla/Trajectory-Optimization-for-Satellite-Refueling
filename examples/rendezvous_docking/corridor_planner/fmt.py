@@ -5,14 +5,14 @@ Barbee & Pavone, arXiv 1601.00042, Alg. 1), ported from John Nitsos's
 fast_tree.py (fmt_ipopt_docking branch) onto this folder's CollisionChecker.
 
   state     x = [r, v], chaser port relative to the target port, in the target frame
-            F (turns with the target; target.py), m, m/s. The target's hulls do
+            F (turns with the target; target_frame.py), m, m/s. The target's hulls do
             not move in F, so the collision checks are the same as for a still target.
   samples   Halton points over positions (box around start, goal and the
             obstacle) and velocities (|v_i| <= FMT_V_MAX), kept if is_free
   edges     two-impulse coast between two states in time T:
                 x_f = Phi(T) (x_0 + B dv1) + B dv2,  cost |dv1| + |dv2| (m/s),
             minimised over FMT_DURATIONS. Phi is the rotating-frame model of
-            target.py (Coriolis, centrifugal, gravity gradient) with the spin and
+            target_frame.py (Coriolis, centrifugal, gravity gradient) with the spin and
             the gravity gradient frozen at t = 0; solver.py then uses the exact
             time-varying model. It is linear in rho = r + c (c: port relative to
             the target CoM), so the tree works in rho internally.
@@ -43,7 +43,7 @@ B = np.vstack([np.zeros((3, 3)), np.eye(3)])
 class FastTree:
     def __init__(self, checker, motion, r_eci_km, v_eci_km_s, durations=FMT_DURATIONS,
                  box=None):
-        """checker: is_free(r); motion: c and matrices() (target.py). durations: the
+        """checker: is_free(r); motion: c and matrices() (target_frame.py). durations: the
         coast times tried per edge (s); box: (lo, hi) position sampling box, or None
         for the obstacle's extent + FMT_PAD (needs a CollisionChecker)."""
         self.checker, self.durations, self.box = checker, tuple(durations), box

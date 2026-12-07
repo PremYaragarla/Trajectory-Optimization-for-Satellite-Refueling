@@ -9,8 +9,8 @@ it, a station-keeping PD (HoldPD) takes over the translation from MPPI.
 Run from the repository root, then open http://localhost:8080
 (from WSL: explorer.exe http://localhost:8080):
 
-    pixi run python examples/Project/collision_avoidance.py
-    pixi run python examples/Project/collision_avoidance.py --headless  # delta-v log only
+    pixi run python examples/rendezvous_docking/mppi_iss_dock.py
+    pixi run python examples/rendezvous_docking/mppi_iss_dock.py --headless  # delta-v log only
 
 MppiCemSolver mirrors references/mppi_cem.py, with the kinematic bicycle model
 replaced by mjorbit rollouts of the ISS + Soyuz model.
@@ -32,10 +32,10 @@ from mjorbit.rollout import mjo_get_state, mjo_set_state, rollout
 from viewer import MjOrbitViewer
 
 # iss_explicit.xml plus relative-motion sensors used by the cost.
-XML_PATH = Path(__file__).with_name("collision_avoidance.xml")
+XML_PATH = Path(__file__).with_name("mppi_iss_dock.xml")
 # Collision checks only: same bodies and joints (same qpos layout) as XML_PATH, but
 # the ISS is the 97 CoACD convex pieces, not one hull per material-split mesh.
-COLLISION_XML = Path(__file__).parent / "rendezvous_planner" / "scene.xml"
+COLLISION_XML = Path(__file__).parent / "corridor_planner" / "scene.xml"
 
 DURATION = 900.0  # s, simulation duration
 SIM_TIMESTEP = 0.01  # s, physics step of the simulated plant
@@ -543,7 +543,7 @@ def make_controller(model, data, orbit, xml_path=XML_PATH, keep_out=None, thrust
       docked    HoldPD keeps the ports together (the XML weld cannot be switched
                 on from Python here, so the thrusters stand in for the latch)"""
     # keep_out: (sphere radius about the target CoM, hold distance from its port);
-    # other scenes (soyuz_roll_mppi.py) pass theirs, with the same body/site/sensor names.
+    # other scenes (mppi_soyuz_roll.py) pass theirs, with the same body/site/sensor names.
     radius, hold = keep_out_sphere() if keep_out is None else keep_out
     # Goal, in the (tumbling) ISS port frame: Soyuz port at the hold point, at rest.
     x_goal = np.zeros(6)

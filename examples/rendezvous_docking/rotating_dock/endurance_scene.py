@@ -1,6 +1,6 @@
 # ruff: noqa: E501  (long lines kept as in the final_endurance original, for diffing)
 """Scene for the rotating-target docking with the Endurance (copy of final_endurance's
-endurance_scene.py; same interface as scene.py, so dock.py runs on either).
+endurance_scene.py; same interface as soyuz_scene.py, so dock.py runs on either).
 
   target   passive Endurance (the Interstellar ring ship, meshes from the STL
            files in examples/docking/assets/endurance): 500 t, 64 m ring, centre

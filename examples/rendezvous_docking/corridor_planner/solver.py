@@ -4,7 +4,7 @@ Based on John Nitsos's DockingSolver (straight_dock_solver.py, removed from this
 safe-corridor constraints built in.
 
 State   x = [r, v]: chaser port relative to the target port, in the target frame F
-        (turns with the target, = world axes at t = 0; see target.py), m, m/s.
+        (turns with the target, = world axes at t = 0; see target_frame.py), m, m/s.
 Control u: thrust, N, F axes, piecewise constant per interval.
 Dynamics (Clohessy-Wiltshire seen from the rotating target, RK4 per interval):
     r'' = M_k (r + c) + W_k r' + u / m,   M = G_F - [w]^2 - [w'],  W = -2 [w]
