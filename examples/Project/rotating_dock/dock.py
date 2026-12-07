@@ -178,7 +178,7 @@ class Mission:
         self.R_keep = sc.R_t + sc.R_c + SAFETY
 
         # --- 1. FMT* warm start (spin frozen at t = 0) ----------------------------------
-        frame = TargetFrame(sc, d, self.r_eci, self.v_eci)
+        frame = self.frame0 = TargetFrame(sc, d, self.r_eci, self.v_eci)
         M0, W0 = frame.matrices([0.0])
         x0, _ = relative_state(sc, d)
 
@@ -433,7 +433,7 @@ class Overlay:
         self.v, self.ms, self.server = viewer, ms, viewer.server
         self._h = {}
         self.readout = self.server.gui.add_markdown("**phase** = approach")
-        self._plan_id = None
+        self._cache = {}  # id(plan) -> its inertial path (fixed until the next re-plan)
 
     def _render(self, pts):
         rot, tr = self.v._world_transform()
@@ -456,6 +456,18 @@ class Overlay:
         segs = np.stack([P[:-1], P[1:]], axis=1)
         self._set(name, lambda: self.server.scene.add_line_segments(
             f"/local_scene/dock/{name}", segs, colors=color, line_width=width))
+
+    def _inertial(self, key, frame, times, states, com, every=2.0):
+        """World path of F states at `times` (s from the frame's epoch), cached."""
+        k = id(key)
+        if k not in self._cache or self._cache[k][0] is not key:
+            if len(self._cache) > 8:
+                self._cache.clear()
+            idx = np.unique(np.r_[np.searchsorted(times, np.arange(0, times[-1], every)),
+                                  len(times) - 1])
+            self._cache[k] = (key, np.array([frame.R_at(times[i]) @ (states[i, :3] + frame.c)
+                                             for i in idx]))
+        return com + self._cache[k][1]
 
     def update(self, dv, dv_l1):
         ms, sc, L = self.ms, self.ms.sc, getattr(self.ms, "last", None)
@@ -498,14 +510,20 @@ class Overlay:
         flat = self._render(world(segs.reshape(-1, 3))).reshape(-1, 2, 3)
         self._set("tube", lambda: self.server.scene.add_line_segments(
             "/local_scene/dock/tube", flat, colors=(60, 220, 90), line_width=1.0))
-        # plans
+        # Plans: drawn as the path in space the chaser will fly (each point placed
+        # with the target's *predicted* attitude at its time), so they match the
+        # bodies on screen. Mapping them with the current attitude instead shows
+        # them as seen from the turning target: spirals the chaser never flies.
+        com = ms.data.xipos[sc.target_id].copy()  # the target CoM stays put
         plan = ms.plan
         if plan is not None and not ms.docked:
-            self._segs("plan", world(plan["x_fine"][:, :3]), (255, 200, 0), 3.0)
+            self._segs("plan", self._inertial(plan, plan["frame"], plan["t_fine"],
+                                              plan["x_fine"], com), (255, 200, 0), 3.0)
         else:
             self._set("plan", None)
         if ms.phase == "approach":
-            self._segs("fmt", world(ms.fmt["x"][:, :3]), (0, 200, 230), 1.0)
+            f = ms.fmt
+            self._segs("fmt", self._inertial(f, ms.frame0, f["t"], f["x"], com), (0, 200, 230), 1.0)
         else:
             self._set("fmt", None)
 
