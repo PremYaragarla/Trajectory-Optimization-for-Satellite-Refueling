@@ -96,9 +96,11 @@ examples/rendezvous_docking/
 │   ├── target_frame.py         TargetFrame: predicted rotation, M, W; relative_state
 │   ├── fmt.py                  FMT* in the target frame (copy, modified)
 │   ├── solver.py               IPOPT in the target frame (copy, modified)
-│   ├── soyuz_scene.py          two-Soyuz scene (copy)
+│   ├── dock_viewer.py          browser viewer: Overlay, SpinDown, view
+│   ├── scene.py                Scene: loads a scene XML, keep-out spheres, port states
+│   ├── soyuz_scene.py          two-Soyuz scene XML (copy)
 │   ├── endurance_dock.py       the same mission on the Endurance (+ post-dock spin-down in the viewer)
-│   └── endurance_scene.py      Endurance scene (from final_endurance)
+│   └── endurance_scene.py      Endurance scene XML (from final_endurance)
 ├── assets/endurance/           Endurance STL meshes (from final_endurance)
 └── coacd/
     ├── make_coacd.py           offline CoACD decomposition of the ISS collision meshes
@@ -392,10 +394,11 @@ Settings (`dock.py` module constants):
 | `ipopt.N` | 40 | shooting intervals per solve |
 | `frame.STEP` | 0.5 s | attitude prediction step |
 
-### 8.2 The scene (`soyuz_scene.py`, `endurance_scene.py`)
+### 8.2 The scene (`scene.py`, `soyuz_scene.py`, `endurance_scene.py`)
 
-- **XML inline.** Each scene module holds its MuJoCo XML as a string and
-  writes it once to the temp folder (`scene_path()`). The Soyuz mesh comes from
+- **XML inline.** Each scene module holds its MuJoCo XML as a string;
+  `make()` hands it to `scene.Scene`, which writes it once to the temp folder
+  (the viewer resolves the meshes from that path) and loads it. The Soyuz mesh comes from
   `examples/docking/assets/Soyuz`; the Endurance meshes from
   `examples/rendezvous_docking/assets/endurance`.
 - **Target:** a passive free body.
@@ -409,7 +412,7 @@ Settings (`dock.py` module constants):
   reaction wheels, with no momentum limit. The chaser's CoM is placed at its
   port, so thrust makes no torque and "chaser position" means "chaser port
   position".
-- **`orbit_model()`** compiles the scene with mjorbit: orbit-following relative
+- **`Scene.orbit_model()`** compiles the scene with mjorbit: orbit-following relative
   motion on, J2, drag, SRP, magnetic and gravity-gradient torque off. The
   simulation is therefore mjorbit's own orbital relative motion; the planner's
   CW model is a linearisation of it.
@@ -466,8 +469,7 @@ one matrix exponential of an augmented system with state `[r, v, u, 1]`:
      ⎣ 0  0   0    0  ⎦        x⁺ = Φ x + Γ u + g
 ```
 
-`expm` is a small scaling-and-squaring Taylor (order 12) routine, faster per
-call than SciPy's for 10×10 matrices.
+`expm` is SciPy's (`scipy.linalg.expm`).
 
 **`relative_state(sc, data)`** turns the world state into the planner's state:
 
@@ -479,11 +481,12 @@ v_F = Rtᵀ (v − vt) − ω_F × r             velocity seen in the turning fr
 It also returns the world quantities (`Rt`, `Rc`, `wc`, `wt`, `p`, `v`, `pt`,
 `vt`) for the controller.
 
-**Speed.** The first version spent most of its time here: NumPy calls on
-3-vectors in the attitude RK4, and RK4 sub-steps inside IPOPT. Plain-float RK4,
-Rodrigues updates, the custom `expm` and `cross()`, and exact steps in place
-of sub-steps took a full mission from 105 s to 36 s of wall time (about 35×
-real time) with identical results.
+**Speed.** The first version spent most of its time in RK4 sub-steps inside
+IPOPT; exact steps in place of them are what make re-solving every 10 s
+affordable. The code now uses SciPy's `expm` and `Rotation` and NumPy's
+`cross`; hand-written float versions of these ran a mission about twice as
+fast (25 s against 53 s of wall time for the tumble case) with identical
+results, and were removed for readability.
 
 ### 8.4 The FMT\* warm start (`fmt.py`)
 
@@ -604,7 +607,7 @@ keep-out sizes, the meet-point hold requirement as a percentage of the 33 mm/s²
 per-axis authority, the FMT\* route, the IPOPT solve count and time, the closest
 keep-out gap, the meet and latch times and values, Δv and wall time.
 
-### 8.7 The viewer (`view`, `Overlay`, `SpinDown`)
+### 8.7 The viewer (`dock_viewer.py`: `view`, `Overlay`, `SpinDown`)
 
 `--viewer [--port P] [--speed S]` runs the mission live in the mjorbit browser
 viewer: ECI render frame, local scale 250, camera tracking off (the target
@@ -649,24 +652,24 @@ the film's docking scene, not part of the mission or its Δv.
 
 | File | Function / class | What it does |
 |---|---|---|
-| `soyuz_scene.py` | `Scene` | model, body/joint indices, port and docking axis, keep-out spheres |
+| `scene.py` | `Scene` | plain MuJoCo copy: body/joint indices, port and docking axis, keep-out spheres |
 | | `Scene.ports` | world position, velocity, orientation, angular velocity of both ports |
-| | `orbit_model` | mjorbit model, orbital motion on, perturbations off |
-| `endurance_scene.py` | (same interface) | the Endurance target |
+| | `Scene.orbit_model` | mjorbit model, orbital motion on, perturbations off |
+| `soyuz_scene.py`, `endurance_scene.py` | `XML`, `make()` | the two scenes |
 | `target_frame.py` | `TargetFrame` | torque-free prediction of the target; `R_at`, `matrices` |
-| | `discretize`, `expm` | exact per-interval step |
-| | `relative_state`, `cross`, `rotation`, `skew` | state in F; small helpers |
+| | `discretize` | exact per-interval step (`scipy.linalg.expm`) |
+| | `relative_state`, `target_com`, `skew` | state in F; small helpers |
 | `fmt.py` | `FMT.steer`, `arc`, `costs`, `samples`, `plan` | two-impulse edges, inertial-rest samples, FMT\* tree |
 | `solver.py` | `Solver(mass, u_max, mode)`, `Solver.solve` | the NLP of §8.5 |
 | `dock.py` | `Mission.__init__` | setup and FMT\* |
-| | `Mission.solver`, `Mission.replan` | one solver per phase; the receding-horizon re-plan |
+| | `Mission.solvers`, `Mission.replan` | one solver per phase; the receding-horizon re-plan |
 | | `Mission.__call__` | phase logic, translation and attitude control |
 | | `dense`, `hermite`, `follow`, `interp` | tracking reference and tracking law |
 | | `circular_orbit`, `att_error` | orbit initial state; attitude error vector |
 | | `run`, `summary` | headless run and report |
-| | `Overlay`, `SpinDown`, `view` | browser viewer |
-| | `main(scene, meet, target, spindown)` | CLI, shared by `endurance_dock.py` |
-| `endurance_dock.py` | | `main(endurance_scene, 30, "Endurance", spindown=True)` |
+| | `main(make_scene, meet, target, spindown)` | CLI, shared by `endurance_dock.py` |
+| `dock_viewer.py` | `Overlay`, `SpinDown`, `view` | browser viewer |
+| `endurance_dock.py` | | `main(endurance_scene.make, 30, "Endurance", spindown=True)` |
 
 ### 8.9 Differences from final_docking
 

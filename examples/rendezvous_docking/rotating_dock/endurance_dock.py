@@ -8,7 +8,7 @@ Soyuz sphere and the margin reaches 25.3 m out from the port). --tumble is in
 the Endurance body axes (spin/docking axis = body z).
 
 In the viewer, once the ports latch, the docked stack is de-spun to rest (the
-film's spin-down, for the visualization only; dock.SpinDown): the latch goes
+film's spin-down, for the visualization only; dock_viewer.SpinDown): the latch goes
 rigid, the chaser's thruster plume fires against the spin and the spin ramps to
 zero, compressed into 2 minutes, with the real duration for the Soyuz's
 thrusters in the sidebar.
@@ -27,4 +27,4 @@ from dock import main
 MEET = 30.0  # m, as final_endurance
 
 if __name__ == "__main__":
-    main(endurance_scene, MEET, "Endurance", spindown=True)
+    main(endurance_scene.make, MEET, "Endurance", spindown=True)

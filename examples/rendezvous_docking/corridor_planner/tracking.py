@@ -1,8 +1,6 @@
 """Flying a plan in the full mjorbit simulation: tracking controller + headless run."""
 
-import tempfile
 import time
-from pathlib import Path
 
 import mujoco
 import numpy as np
@@ -41,19 +39,9 @@ def reference_orbit():
 
 
 def make_sim(timestep=SIM_TIMESTEP, spin_deg_s=TARGET_SPIN_DEG_S):
-    """mjorbit model + data with J2, drag, SRP and magnetic perturbations on, the
-    target spinning at spin_deg_s (its body frame)."""
-    tag = ('<mjorbit use_j2="true" use_drag="true" use_srp="true" '
-           'use_magnetic="true"></mjorbit>\n')
-    xml = XML_PATH.read_text().replace("</mujoco>", tag + "</mujoco>")
-    # Written next to the scene so its relative asset paths still resolve.
-    with tempfile.NamedTemporaryFile("w", suffix=".xml", dir=XML_PATH.parent,
-                                     delete=False) as f:
-        f.write(xml)
-    try:
-        model = MjoModel.from_xml_path(f.name, mj_timestep=timestep)
-    finally:
-        Path(f.name).unlink(missing_ok=True)
+    """mjorbit model + data (J2, drag, SRP, magnetic and gravity gradient on, the
+    mjorbit defaults), the target spinning at spin_deg_s (its body frame)."""
+    model = MjoModel.from_xml_path(str(XML_PATH), mj_timestep=timestep)
     r_eci, v_eci = reference_orbit()
     data = model.make_data(orbit=OrbitInit(R_eci=r_eci, V_eci=v_eci))
     m = mujoco.MjModel.from_xml_path(str(XML_PATH))  # same joint order, for the names

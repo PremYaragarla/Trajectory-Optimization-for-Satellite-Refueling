@@ -19,7 +19,6 @@ replaced by mjorbit rollouts of the ISS + Soyuz model.
 from __future__ import annotations
 
 import os
-import tempfile
 from pathlib import Path
 
 import mujoco
@@ -63,24 +62,9 @@ def circular_orbit_eci(radius_km: float, inclination_rad: float) -> tuple[np.nda
 
 
 def compile_model(mj_timestep: float, xml_path=XML_PATH) -> MjoModel:
-    mjorbit = (
-        '<mjorbit use_j2="true" use_drag="true" use_srp="true" '
-        'use_magnetic="true">\n  </mjorbit>\n'
-    )
-    xml_path = Path(xml_path)
-    xml = xml_path.read_text().replace("</mujoco>", f"  {mjorbit}</mujoco>")
-    with tempfile.NamedTemporaryFile(
-        suffix=".xml",
-        mode="w",
-        delete=False,
-        dir=xml_path.parent,
-    ) as file:
-        file.write(xml)
-        configured_path = Path(file.name)
-    try:
-        return MjoModel.from_xml_path(str(configured_path), mj_timestep=mj_timestep)
-    finally:
-        configured_path.unlink(missing_ok=True)
+    """mjorbit model; its orbit perturbations (J2, drag, SRP, magnetic, gravity
+    gradient) are all on by default."""
+    return MjoModel.from_xml_path(str(xml_path), mj_timestep=mj_timestep)
 
 
 def make_collision_model(xml_path, obstacle_body: str, robot_body: str, margin: float = 0.0):

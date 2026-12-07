@@ -19,6 +19,7 @@ gravity-gradient torque 3 n^2 rhat x (J rhat) (as mjorbit applies it).
 import mujoco
 import numpy as np
 from config import OBSTACLE_BODY, TARGET_SPIN_DEG_S
+from scipy.spatial.transform import Rotation
 from solver import radial_directions
 
 STEP = 0.5  # s, integration step of the attitude prediction
@@ -65,11 +66,8 @@ class TargetMotion:
             k3 = self._wdot(wk + h / 2 * k2, tk + h / 2, Qk)
             k4 = self._wdot(wk + h * k3, tk + h, Qk)
             w.append(wk + h / 6 * (k1 + 2 * k2 + 2 * k3 + k4))
-            dR = np.zeros(9)  # rotation over the step, at the midpoint rate
-            q = np.zeros(4)
-            mujoco.mju_axisAngle2Quat(q, *_axis_angle(0.5 * (wk + w[-1]) * h))
-            mujoco.mju_quat2Mat(dR, q)
-            Q.append(Q[-1] @ dR.reshape(3, 3))
+            dR = Rotation.from_rotvec(0.5 * (wk + w[-1]) * h)  # over the step, midpoint rate
+            Q.append(Q[-1] @ dR.as_matrix())
             t.append(t[-1] + h)
         self._t, self._w, self._Q = np.array(t), np.array(w), np.array(Q)
 
@@ -97,7 +95,3 @@ class TargetMotion:
         """Velocity in F of a point that is at rest in the world at t = 0."""
         return -np.cross(self.w0, np.asarray(r, float) + self.c)
 
-
-def _axis_angle(v):
-    a = np.linalg.norm(v)
-    return (v / a if a > 0 else np.array([1.0, 0.0, 0.0])), a

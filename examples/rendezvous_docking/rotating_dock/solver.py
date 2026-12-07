@@ -1,4 +1,3 @@
-# ruff: noqa: E501  (long lines kept as in the final_docking original, for diffing)
 """Minimum-fuel trajectory with CasADi + IPOPT (direct multiple shooting).
 
 Copy of final_docking's soyuz_roll_ipopt.py, planned in the target port frame F
@@ -38,8 +37,14 @@ class Solver:
         X = opti.variable(6, N + 1)
         Up, Um = opti.variable(3, N), opti.variable(3, N)
         U = Up - Um
-        P = dict(x0=opti.parameter(6), xf=opti.parameter(6), dt=opti.parameter(),
-                 a=opti.parameter(3), b=opti.parameter(3), r=opti.parameter())
+        P = dict(
+            x0=opti.parameter(6),
+            xf=opti.parameter(6),
+            dt=opti.parameter(),
+            a=opti.parameter(3),
+            b=opti.parameter(3),
+            r=opti.parameter(),
+        )
         Phi = [opti.parameter(6, 6) for _ in range(N)]
         Gam = [opti.parameter(6, 3) for _ in range(N)]
         g = [opti.parameter(6) for _ in range(N)]
@@ -61,8 +66,16 @@ class Solver:
                 opti.subject_to(s >= 0)
         self.fuel = ca.sum1(ca.sum2(Up + Um)) * P["dt"] / mass
         opti.minimize(self.fuel)
-        opti.solver("ipopt", {"print_time": False, "ipopt.print_level": 0, "ipopt.sb": "yes",
-                              "ipopt.max_iter": 500, "ipopt.tol": 1e-6})
+        opti.solver(
+            "ipopt",
+            {
+                "print_time": False,
+                "ipopt.print_level": 0,
+                "ipopt.sb": "yes",
+                "ipopt.max_iter": 500,
+                "ipopt.tol": 1e-6,
+            },
+        )
         self.opti, self.X, self.Up, self.Um, self.U, self.P = opti, X, Up, Um, U, P
         self.Phi, self.Gam, self.g = Phi, Gam, g
 
@@ -88,6 +101,12 @@ class Solver:
             get = sol.value
         except RuntimeError:  # not converged: keep the last iterate
             ok, get = False, o.debug.value
-        return dict(t=np.linspace(0, T, N + 1), x=np.asarray(get(self.X)).T, u=np.asarray(get(self.U)).T,
-                    fuel=float(get(self.fuel)), success=ok, iterations=o.stats()["iter_count"],
-                    solve_time=time.perf_counter() - tic)
+        return dict(
+            t=np.linspace(0, T, N + 1),
+            x=np.asarray(get(self.X)).T,
+            u=np.asarray(get(self.U)).T,
+            fuel=float(get(self.fuel)),
+            success=ok,
+            iterations=o.stats()["iter_count"],
+            solve_time=time.perf_counter() - tic,
+        )
