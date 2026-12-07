@@ -8,8 +8,9 @@ settings), how they compare, what is known to be weak, and where to go next.
 > the same scenes. *Sampling-based* MPPI is robust and simple, but it spends
 > 5–17× the fuel of a planner. *Optimisation-based* FMT\* + IPOPT is near
 > fuel-optimal. Planned in the target's rotating frame (`rotating_dock`), it
-> also docks with tumbling targets that the original `final_docking` cannot.
-> The recommendation (§10) is to build on the rotating-frame IPOPT approach and
+> also docks with tumbling targets that the original `final_docking` cannot,
+> on a Soyuz or the much larger Endurance. §8 explains its code in depth.
+> The recommendation (§12) is to build on the rotating-frame IPOPT approach and
 > earn robustness with re-planning, margins and Monte Carlo testing, rather
 > than with MPPI.
 
@@ -24,12 +25,23 @@ settings), how they compare, what is known to be weak, and where to go next.
 5. [Method A: MPPI + hold + dock (`collision_avoidance.py`)](#5-method-a-mppi--hold--dock-collision_avoidancepy)
 6. [Method B: rendezvous planner (`rendezvous_planner/`)](#6-method-b-rendezvous-planner-rendezvous_planner)
 7. [Method C: FMT\* + IPOPT + MPPI (`soyuz_roll_pipeline.py`)](#7-method-c-fmt--ipopt--mppi-soyuz_roll_pipelinepy)
-8. [Method D: rotating-frame final_docking (`rotating_dock/`)](#8-method-d-rotating-frame-final_docking-rotating_dock)
+8. [Method D: rotating-frame docking (`rotating_dock/`)](#8-method-d-rotating-frame-docking-rotating_dock)
+   1. [Overview](#81-overview) ·
+   2. [Scene](#82-the-scene-scenepy-endurance_scenepy) ·
+   3. [Target-frame model](#83-the-target-frame-model-framepy) ·
+   4. [FMT\*](#84-the-fmt-warm-start-fmtpy) ·
+   5. [IPOPT](#85-the-ipopt-trajectory-optimisation-ipoptpy) ·
+   6. [Mission](#86-the-mission-dockpy) ·
+   7. [Viewer](#87-the-viewer-view-overlay-spindown) ·
+   8. [Function map](#88-function-map) ·
+   9. [vs final_docking](#89-differences-from-final_docking)
 9. [Results side by side](#9-results-side-by-side)
-10. [Assessment and recommended next step](#10-assessment-and-recommended-next-step)
-11. [Known limitations](#11-known-limitations)
-12. [How to run everything](#12-how-to-run-everything)
-13. [Glossary](#13-glossary)
+10. [Assumptions](#10-assumptions)
+11. [Design choices and the literature](#11-design-choices-and-the-literature)
+12. [Assessment and recommended next step](#12-assessment-and-recommended-next-step)
+13. [Known limitations](#13-known-limitations)
+14. [How to run everything](#14-how-to-run-everything)
+15. [Glossary](#15-glossary)
 
 ---
 
@@ -51,6 +63,7 @@ Two scenes are used:
 |---|---|---|---|---|
 | ISS (`collision_avoidance.xml`, `rendezvous_planner/scene.xml`) | ISS, 420 t, tumbling (default (0.1, 0.2, 0.3) °/s for MPPI, 0.2 °/s about z for the planner) | ~80 m away, beside the station | J2, drag, SRP, magnetic on | Methods A, B |
 | Two Soyuz (`soyuz_roll_mppi.xml`, `rotating_dock/scene.py`), from the `final_docking` branch | Soyuz, 7 t, J = diag(1e4, 3e4, 3e4) kg·m², CoM on its docking axis; rolls (`--spin`) or tumbles (`--tumble`) | port at (−40, −70, 5) m, at rest | off (as in final_docking) | Methods C, D, and the final_docking comparison |
+| Endurance (`rotating_dock/endurance_scene.py`), from the `final_endurance` branch | Endurance ring, 500 t, 64 m, J = diag(1.468e8, 1.558e8, 2.777e8) kg·m², port on the hub 12.7 m from the CoM; rolls or tumbles | port at (−40, −70, 5) m, at rest | off | Method D, and the final_endurance comparison |
 
 `final_docking` (branch `origin/final_docking`, John Nitsos) is the reference.
 It runs FMT\* and then IPOPT, re-solved every 10 s in the world frame, to a meet
@@ -83,13 +96,16 @@ examples/Project/
 │   ├── frame.py       TargetFrame: predicted rotation, M, W; relative_state
 │   ├── fmt.py         FMT* in the target frame (copy, modified)
 │   ├── ipopt.py       IPOPT in the target frame (copy, modified)
-│   └── scene.py       two-Soyuz scene (copy)
+│   ├── scene.py       two-Soyuz scene (copy)
+│   ├── endurance_dock.py   the same mission on the Endurance (+ post-dock spin-down in the viewer)
+│   └── endurance_scene.py  Endurance scene (from final_endurance)
+├── assets/endurance/  Endurance STL meshes (from final_endurance)
 └── coacd/
     ├── make_coacd.py  offline CoACD decomposition of the ISS collision meshes
     └── iss_coacd/     97 convex pieces + ISS_coacd.xml
 ```
 
-All scenes load the upstream meshes from `examples/docking/assets/`. Nothing
+All scenes load the upstream ISS and Soyuz meshes from `examples/docking/assets/`. Nothing
 outside `examples/Project/` was changed, apart from the README, a comment in
 `pixi.toml`, and `.gitignore`.
 
@@ -327,22 +343,338 @@ The handover distance was swept over 15, 5 and 1 m (§9); 1 m was best for
 
 ---
 
-## 8. Method D: rotating-frame final_docking (`rotating_dock/`)
+## 8. Method D: rotating-frame docking (`rotating_dock/`)
 
-This is final_docking's mission with everything planned and tracked in F:
+This is the recommended method. It is final_docking's mission (FMT\* warm
+start, IPOPT re-solved every 10 s, meet point, 1 m tube, latch), with
+everything planned and tracked in the target port frame F (§3). That makes it
+work for any target rotation: a roll about the docking axis (`--spin`) or a
+tumble about any axis (`--tumble WX WY WZ`, body axes, °/s). It runs on the
+Soyuz target (`dock.py`) or the Endurance (`endurance_dock.py`).
+
+### 8.1 Overview
+
+```
+ once, at t = 0
+   Scene ─► TargetFrame (spin frozen) ─► FMT* ─► route to the meet point, duration T1
+ every 10 s (re-plan)
+   TargetFrame (re-measured) ─► M_k, W_k ─► discretize ─► IPOPT ─► plan ─► dense()
+                       warm start: last plan shifted │ FMT* │ straight line
+ every 0.01 s (control)
+   relative_state ─► x = [r, v] in F ─► follow(plan) ─► thrust in F ─► world ─► body thrusters
+   target port attitude ─► attitude PD ─► reaction-wheel torques
+```
+
+| Phase | Starts when | Goal | IPOPT mode | Horizon |
+|---|---|---|---|---|
+| approach | t = 0 | the meet point, `MEET` m out on the docking axis, at rest in F, at t = T1 | `keepout` | T1 − t |
+| final | t ≥ T1, within 1 m and 0.05 m/s of the meet point | the port, arriving at `DOCK_SPEED` along the axis | `tube` | t_meet + 300 − t |
+| docked | the ports are inside the latch envelope | hold the ports together | none | none |
+
+Settings (`dock.py` module constants):
+
+| Constant | Value | Meaning |
+|---|---|---|
+| `SIM_DT` | 0.01 s | simulation and control step |
+| `MEET` | 20 m (30 m for the Endurance) | meet point distance from the port |
+| `SAFETY` | 2 m | margin added to the keep-out spheres |
+| `REPLAN`, `LAST_REPLAN` | 10 s, 20 s | time between solves; no new solve with less time left |
+| `FINAL_TIME` | 300 s | meet point → port |
+| `TUBE` | 1 m | final-approach tube radius |
+| `DOCK_SPEED` | 0.05 m/s | closing speed at contact |
+| `ATT_WN` | 0.1 rad/s | attitude loop bandwidth |
+| `LATCH` | 0.15 m, 10°, 0.2 m/s, 0.1 rad/s | separation, attitude error, relative speed, relative rate |
+| `U_MAX` | 400/√3 ≈ 231 N | per-axis thrust limit in IPOPT (see §8.5) |
+| `DENSE_STEP` | 0.5 s | spacing of the tracking reference |
+| `ipopt.N` | 40 | shooting intervals per solve |
+| `frame.STEP` | 0.5 s | attitude prediction step |
+
+### 8.2 The scene (`scene.py`, `endurance_scene.py`)
+
+- **XML inline.** Each scene module holds its MuJoCo XML as a string and
+  writes it once to the temp folder (`scene_path()`). The Soyuz mesh comes from
+  `examples/docking/assets/Soyuz`; the Endurance meshes from
+  `examples/Project/assets/endurance`.
+- **Target:** a passive free body.
+  - Soyuz: 7 t, J = diag(1e4, 3e4, 3e4) kg·m², CoM on its docking axis, port
+    toward +x.
+  - Endurance: 500 t, J = diag(1.468e8, 1.558e8, 2.777e8) kg·m², spin and
+    docking axis = body z, port on the hub 12.71 m from the CoM, the body
+    rotated so the port faces +x.
+- **Chaser:** a Soyuz with six motors at `chaser_com`: three forces of ±400 N
+  along its body axes and three torques of ±150 N·m. The torques stand in for
+  reaction wheels, with no momentum limit. The chaser's CoM is placed at its
+  port, so thrust makes no torque and "chaser position" means "chaser port
+  position".
+- **`orbit_model()`** compiles the scene with mjorbit: orbit-following relative
+  motion on, J2, drag, SRP, magnetic and gravity-gradient torque off. The
+  simulation is therefore mjorbit's own orbital relative motion; the planner's
+  CW model is a linearisation of it.
+- **Keep-out spheres,** sized once from the mesh vertices (`_vertices`):
+  - target sphere centre `c_t`: on the docking axis, at the middle of the
+    mesh's extent along it; radius `R_t` = the farthest vertex (5.91 m for the
+    Soyuz, 34.47 m for the Endurance);
+  - chaser sphere: centred on its bounding box, radius `R_c` = 5.89 m, at a
+    fixed offset `c_body` from its port in body axes.
+- **`ports(qpos, qvel)`** returns the position, linear velocity, orientation and
+  angular velocity of both port sites, in world axes, from
+  `mj_objectVelocity` on a private `MjData`.
+
+### 8.3 The target-frame model (`frame.py`)
+
+**`TargetFrame(sc, data, r_eci, v_eci)`** takes a snapshot of the target and
+predicts F from it. It stores:
+
+- `w_b0`: target angular velocity now, body axes (from the free joint's
+  `qvel`);
+- `R0`: world-from-F now; `R_bp`: the port's orientation in the target body
+  (constant); `R_body0 = R0 R_bpᵀ`: the target body now;
+- `J`: the target's principal inertia (body axes are principal here);
+- `c`: the target port relative to the target CoM, in F (constant);
+- `n`, `e_r`, `e_t`: mean motion and an orthonormal basis of the orbit plane,
+  so the radial direction at time t is `r̂(t) = cos(nt) e_r + sin(nt) e_t`.
+
+**Prediction (`_extend`, `_at`).** Torque-free Euler equations in body axes,
+
+```
+ω1' = (J2 − J3)/J1 ω2 ω3,   ω2' = (J3 − J1)/J2 ω3 ω1,   ω3' = (J1 − J2)/J3 ω1 ω2
+```
+
+integrated with RK4 at `STEP` = 0.5 s on plain floats. The attitude is carried
+as `Q(t)` (body now ← body at t): each step right-multiplies the Rodrigues
+rotation of the midpoint rate × h (right, because ω is in body axes). Steps are
+cached and only extended when a later time is asked for. `_at(t)` returns ω at
+t (linear between steps) and Q at the nearest step; `R_at(t) = R_body0 Q(t)
+R_bp` is world-from-F at t.
+
+**`matrices(times)`** builds the dynamics at each time:
+`ω_F = R_bpᵀ ω_b`, `ω'_F` from the Euler equations,
+`G_F = n² (3 r̂_F r̂_Fᵀ − I)` with `r̂_F = R(t)ᵀ r̂(t)`, then
+`M = G_F − [ω_F]² − [ω'_F]ₓ` and `W = −2 [ω_F]ₓ`.
+
+**`discretize(M, W, c, h, m)`** gives the exact step over h seconds with M, W
+and u held constant. The motion is then linear and time-invariant, so it is
+one matrix exponential of an augmented system with state `[r, v, u, 1]`:
+
+```
+     ⎡ 0  I   0    0  ⎤
+ A = ⎢ M  W  I/m  M c ⎥        E = exp(A h)
+     ⎢ 0  0   0    0  ⎥        Φ = E[0:6, 0:6],  Γ = E[0:6, 6:9],  g = E[0:6, 9]
+     ⎣ 0  0   0    0  ⎦        x⁺ = Φ x + Γ u + g
+```
+
+`expm` is a small scaling-and-squaring Taylor (order 12) routine, faster per
+call than SciPy's for 10×10 matrices.
+
+**`relative_state(sc, data)`** turns the world state into the planner's state:
+
+```
+r   = Rtᵀ (p − pt)                       chaser port relative to the target port, F axes
+v_F = Rtᵀ (v − vt) − ω_F × r             velocity seen in the turning frame (transport theorem)
+```
+
+It also returns the world quantities (`Rt`, `Rc`, `wc`, `wt`, `p`, `v`, `pt`,
+`vt`) for the controller.
+
+**Speed.** The first version spent most of its time here: NumPy calls on
+3-vectors in the attitude RK4, and RK4 sub-steps inside IPOPT. Plain-float RK4,
+Rodrigues updates, the custom `expm` and `cross()`, and exact steps in place
+of sub-steps took a full mission from 105 s to 36 s of wall time (about 35×
+real time) with identical results.
+
+### 8.4 The FMT\* warm start (`fmt.py`)
+
+Based on Starek et al. (arXiv 1601.00042), Algorithm 1, with two-impulse edges.
+
+- **Model.** M, W at t = 0, frozen, written in `ρ = r + c` (the chaser port
+  relative to the target CoM). Then `ρ'' = M ρ + W ρ'` is linear and
+  homogeneous, with `A = [[0, I], [M, W]]`. `Φ(T) = exp(A T)` is precomputed
+  every `EDGE_DT` = 5 s up to 240 s.
+- **Samples.** 400 Halton points in 6-D. Positions fill a box spanning the
+  start, the goal and the target sphere centre, padded by 40 m; samples inside
+  the keep-out are discarded. Velocities are **inertial rest** plus noise:
+  `v = ½ W ρ + U(−0.2, 0.2)` m/s per axis, since `½ W ρ = −ω × ρ` is the F
+  velocity of a point at rest in space (§3, point 4).
+- **Edges (`steer`, `costs`).** Two impulses, Δv₁ at the start and Δv₂ at the
+  end, from `x_f = Φ(T)(x₀ + B Δv₁) + B Δv₂`: a 6×6 linear solve,
+  `[Φ B, B] [Δv₁; Δv₂] = x_f − Φ x₀`. The cost is `|Δv₁| + |Δv₂|`. Each pair of
+  samples is tried with T ∈ {30, 60, 90, 120, 180, 240} s and keeps the
+  cheapest, vectorised over all pairs.
+- **Tree (`plan`).** FMT\*: grow from the start in order of cost-to-come,
+  connecting each unvisited sample within the neighbour threshold `j_max` =
+  0.3 m/s to its cheapest open neighbour. Collision checks are lazy: only the
+  chosen edge's coast arc is checked, every 5 s, against the keep-out spheres.
+  If the goal is not reached, `j_max` grows ×1.5, up to four tries.
+- **Output.** States every 5 s, the impulse list, hops, fuel, `duration` (this
+  becomes T1, the approach's arrival time) and planning time (0.2–1 s).
+- **Use.** The first approach solve takes FMT\*'s states at its nodes, and each
+  impulse spread over one interval as thrust `m Δv / Δt`.
+
+### 8.5 The IPOPT trajectory optimisation (`ipopt.py`)
+
+One CasADi `Opti` problem per mode, built once and reused. Everything that
+changes between solves is a parameter.
+
+```
+minimise   Σ_k Σ_i (u⁺_ik + u⁻_ik) Δt / m                         L1 fuel (per-axis Δv), m/s
+subject to x_{k+1} = Φ_k x_k + Γ_k (u⁺_k − u⁻_k) + g_k            k = 0..39 (exact steps, §8.3)
+           x_0 = measured state,   x_40 = goal state
+           0 ≤ u⁺, u⁻ ≤ U_MAX
+  keepout: |r_k + c_F − c_t,F|² ≥ R_keep²                          k = 1..39
+  tube:    |r_k − s_k a|² ≤ TUBE²,  s_k = a · r_k ≥ 0              k = 1..39
+```
+
+- **States** `x = [r, v_F]` at 41 nodes; **controls** piecewise constant over 40
+  intervals of Δt = T/40.
+- **L1 fuel with split controls.** `u = u⁺ − u⁻` with both non-negative makes
+  the absolute value smooth; at the optimum one of each pair is zero. L1 is the
+  fuel of per-axis thrusters and gives bang-off-bang, coast-heavy plans.
+- **`U_MAX = 400/√3`.** Thrust is planned in F but fired by body-axis
+  thrusters. A vector inside ±400/√3 on every F axis has a norm ≤ 400 N, so it
+  fits the ±400 N body box at any attitude.
+- **Keep-out.** The chaser sphere centre `r + c_F` must stay `R_keep = R_t + R_c
+  + SAFETY` from the target sphere centre `c_t,F`. Both offsets are constant in
+  F because the chaser's attitude follows the target port. The constraint is
+  non-convex; IPOPT solves it locally from a warm start on the right side.
+- **Tube.** `a` = the docking axis in F; `s_k` is the distance along it, and
+  the lateral offset must stay inside `TUBE`, in front of the port.
+- **Goals.** Approach: `[meet_F, 0]`. Final: `[0, −DOCK_SPEED a]`, at the port
+  and moving into it at 5 cm/s.
+- **Solver.** IPOPT, tolerance 1e-6, at most 500 iterations, 0.07–0.09 s per
+  solve. A failed solve returns its last iterate with `success = False`.
+
+### 8.6 The mission (`dock.py`)
+
+**Setup, `Mission.__init__(start, spin, tumble, scene, meet, target)`.**
+
+1. Builds the scene and a circular 400 km, 51.6° orbit.
+2. Places the chaser so its port is at `start`, in the docked attitude
+   (aligned with the target port), at rest.
+3. Gives the target its rotation: a roll `ω = R_t0ᵀ(spin · axis)` or the
+   `--tumble` vector, both in body axes. Its linear velocity is set to
+   `−ω × (origin − CoM)` so the CoM stays put.
+4. Computes the F constants: `axis_F`, `meet_F = MEET · axis_F`, `c_t_F`,
+   `c_F`, `R_keep`.
+5. Runs FMT\* (`self.fmt`, `self.T1`) and stores `hold_accel =
+   |M(0)(meet_F + c)|`, the thrust needed to stay at the meet point.
+
+**Re-plan, `replan(t, x)`.**
+
+1. Skip if less than 10 s since the last attempt, or 20 s or less left.
+2. Horizon `T = t_end − t`, `Δt = T/40`.
+3. A new `TargetFrame` from the current state; M, W at each interval's
+   midpoint; `discretize` gives each interval's exact step.
+4. Warm start: the previous plan of the same phase, shifted to now (valid
+   without any rotation, because F is target-fixed); otherwise FMT\* for the
+   first approach, or a straight line to the port for the first final solve.
+5. Solve. The plan is kept if it converged, or if it is the phase's first.
+6. `dense(plan)` steps each interval in ⌈Δt/0.5⌉ exact sub-steps with that
+   interval's thrust, giving `t_fine`, `x_fine`, and the accelerations
+   `a = M(r + c) + W v + u/m` at both ends of each sub-segment, `a_fine`.
+
+**Control, `Mission.__call__(t)`, every 0.01 s.**
+
+1. `relative_state` gives `x = [r, v_F]` and the world port states.
+2. Phase switches (table in §8.1). The closest keep-out gap is logged on the
+   approach.
+3. **Translation.**
+   - Docked: a world-frame PD onto the target port, `m (0.04 Δp + 0.4 Δv)`.
+   - Otherwise `replan`, then `follow(plan)`:
+     `u = u_k + m (ωₙ² (p_ref − r) + 2 ζ ωₙ (v_ref − v_F))`, with ωₙ = 0.2 rad/s
+     and ζ = 1. The reference comes from `x_fine` by cubic Hermite
+     interpolation (`hermite()`; position from the end velocities, velocity
+     from the end accelerations; §3, point 3). After the plan ends, the PD
+     pulls onto the goal.
+   - `u` is in F; the world force is `Rt u`, and the body command `Rcᵀ Rt u` is
+     clipped to ±400 N per axis.
+4. **Attitude.** With `e` the rotation vector from the target port's attitude
+   to the chaser's,
+   `τ = −J (ωₐ² Rcᵀ e + 2 ωₐ Rcᵀ (ω_c − ω_t)) + ω_b × J ω_b`, ωₐ = 0.1 rad/s,
+   clipped to ±150 N·m. The last term cancels the gyroscopic torque, so a
+   rotating chaser can keep matching a tumbling port.
+
+**`run(ms)`** steps until 30 s after docking (or T1 + 600 s) and integrates
+two Δv figures: `Σ |F| dt / m` (the thrust vector) and `Σ |F_i| dt / m` over
+body axes (fuel burned by per-axis thrusters). **`summary()`** prints the
+keep-out sizes, the meet-point hold requirement as a percentage of the 33 mm/s²
+per-axis authority, the FMT\* route, the IPOPT solve count and time, the closest
+keep-out gap, the meet and latch times and values, Δv and wall time.
+
+### 8.7 The viewer (`view`, `Overlay`, `SpinDown`)
+
+`--viewer [--port P] [--speed S]` runs the mission live in the mjorbit browser
+viewer: ECI render frame, local scale 250, camera tracking off (the target
+body origin is off its spin axis, and the tracker overwrote the user's camera
+every frame).
+
+**`Overlay`**, redrawn once per simulated second on the viewer's viser scene:
+
+- target sphere (`R_t + SAFETY`, red) and chaser sphere (blue), wireframe;
+- meet point (green), docking axis and the 1 m tube (green);
+- the current IPOPT plan (yellow) and the FMT\* route (cyan, approach only);
+- a sidebar: phase, Δv so far (vector and per-axis), separation, closing speed,
+  attitude error, thrust, IPOPT solves, closest keep-out gap, meet-point hold
+  load.
+
+**Plans are drawn as inertial paths.** A plan is a list of F positions at
+future times τ. Placing them all with the target's attitude *now* shows the
+plan as seen from the turning target: a spiral, which the chaser never flies.
+`Overlay._inertial()` places each point with the attitude predicted for its
+own time, `CoM + R_at(τ)(r(τ) + c)`, the same prediction IPOPT used. That is
+the path the chaser actually flies through space, so it lines up with the
+bodies on screen (within 2 cm in a 6 °/s test). It is cached per plan, since
+it only changes at a re-plan. Target-fixed items (spheres, tube, meet point)
+use the current pose and turn with the target.
+
+**`SpinDown`** (Endurance viewer only, after docking): a visual epilogue after
+the film's docking scene, not part of the mission or its Δv.
+
+- The latch is made rigid: each step, the chaser's pose and velocity are
+  slaved to the target's.
+- After a 10 s hold, the stack's spin ramps to zero over 120 s (cosine), and
+  the viewer drops to 5× speed.
+- The chaser docks on the spin axis, so a thruster through its CoM would have
+  no lever arm. The plume is drawn as an RCS **couple**: two thrusters 1.5 m
+  either side of the chaser axis firing opposite ways, a pure torque against
+  the spin, strongest mid-ramp.
+- The sidebar gives the real time: target angular momentum / (2 × 400 N ×
+  1.5 m). At 3 °/s that is about 200 minutes, so the animation is heavily
+  compressed.
+
+### 8.8 Function map
+
+| File | Function / class | What it does |
+|---|---|---|
+| `scene.py` | `Scene` | model, body/joint indices, port and docking axis, keep-out spheres |
+| | `Scene.ports` | world position, velocity, orientation, angular velocity of both ports |
+| | `orbit_model` | mjorbit model, orbital motion on, perturbations off |
+| `endurance_scene.py` | (same interface) | the Endurance target |
+| `frame.py` | `TargetFrame` | torque-free prediction of the target; `R_at`, `matrices` |
+| | `discretize`, `expm` | exact per-interval step |
+| | `relative_state`, `cross`, `rotation`, `skew` | state in F; small helpers |
+| `fmt.py` | `FMT.steer`, `arc`, `costs`, `samples`, `plan` | two-impulse edges, inertial-rest samples, FMT\* tree |
+| `ipopt.py` | `Solver(mass, u_max, mode)`, `Solver.solve` | the NLP of §8.5 |
+| `dock.py` | `Mission.__init__` | setup and FMT\* |
+| | `Mission.solver`, `Mission.replan` | one solver per phase; the receding-horizon re-plan |
+| | `Mission.__call__` | phase logic, translation and attitude control |
+| | `dense`, `hermite`, `follow`, `interp` | tracking reference and tracking law |
+| | `circular_orbit`, `att_error` | orbit initial state; attitude error vector |
+| | `run`, `summary` | headless run and report |
+| | `Overlay`, `SpinDown`, `view` | browser viewer |
+| | `main(scene, meet, target, spindown)` | CLI, shared by `endurance_dock.py` |
+| `endurance_dock.py` | | `main(endurance_scene, 30, "Endurance", spindown=True)` |
+
+### 8.9 Differences from final_docking
 
 | Step | final_docking (world frame) | rotating_dock (target frame) |
 |---|---|---|
 | Dynamics | `p'' = G(t) p + u/m` | `r'' = M_k (r + c) + W_k r' + u/m`, M/W from the predicted rotation (`frame.py`) |
-| FMT\* | Φ from frozen CW | Φ from the frozen rotating-frame model, in ρ = r + c |
-| IPOPT | RK4, 1 step per interval | RK4 with sub-steps so that `|ω| h ≤ 0.2 rad` |
+| FMT\* | Φ from frozen CW, velocities sampled near 0 | Φ from the frozen rotating-frame model, in ρ = r + c; velocities sampled near inertial rest |
+| IPOPT | one RK4 step per interval | exact step per interval (matrix exponential), passed as parameters |
 | Meet point / tube / spheres | fixed in world axes (valid only for a roll about the axis) | fixed in F (valid for any rotation) |
 | Chaser attitude | fixed on the approach, rolls with the target from the meet point | follows the target port throughout, so its sphere offset is constant in F |
-| Tracking reference | parabola from each node | the plan integrated every 0.5 s (`dense`) |
+| Tracking reference | parabola from each node | the plan stepped exactly every 0.5 s, interpolated by cubic Hermite |
 | Re-plan | every 10 s, warm start = previous plan | same; previous plan shifted in time (F is target-fixed, so no rotation needed) |
-
-`--tumble WX WY WZ` sets any target angular velocity, in body axes, in °/s.
-`--spin` sets a roll about the docking axis. Run `dock.py --help` for options.
 
 ---
 
@@ -421,7 +753,187 @@ of the feasibility limit above.
 
 ---
 
-## 10. Assessment and recommended next step
+## 10. Assumptions
+
+Everything in §9 holds under these assumptions. They are listed so the results
+can be read correctly and so the next steps (§12) can relax them one at a
+time.
+
+**Dynamics**
+
+- Circular reference orbit, and linearised (CW) relative gravity in the
+  planner. Valid while the separation (≤ 100 m) is tiny next to the orbit
+  radius (6778 km). The simulation itself uses mjorbit's orbit-following
+  relative motion, so the CW error is felt as a model mismatch that re-planning
+  absorbs.
+- No differential drag, J2 or solar pressure (off in the two-Soyuz and
+  Endurance scenes, as in final_docking; on in the ISS scenes).
+- The target rotates torque-free: no gravity-gradient torque (about 1e-4 N·m
+  on a Soyuz), no venting, no contact before latch.
+- Rigid bodies: no flexible arrays, no fuel slosh, no moving parts.
+- The target's inertia and the positions of its CoM and port on the body are
+  known exactly.
+- Constant chaser mass (fuel use is not subtracted). The chaser's CoM is at its
+  port, so thrust causes no torque.
+
+**Sensing**
+
+- The controller reads the true relative position and velocity and the
+  target's true attitude and angular velocity, with no noise and no delay.
+
+**Actuation**
+
+- Thrust is continuous, instantaneous and exact, up to ±400 N per body axis,
+  with no minimum impulse, misalignment or plume impingement on the target.
+- Reaction-wheel torques of ±150 N·m, with no momentum limit. (Matching a
+  tumble needs large stored momentum; real systems would use RCS for that.)
+
+**Planning**
+
+- Thrust constant over each of the 40 intervals.
+- Spin and gravity gradient held constant within an interval: exact for a pure
+  roll, apart from the slowly turning gravity-gradient term.
+- Every IPOPT solve finishes in time (0.07–0.09 s here).
+- The arrival time at the meet point is fixed by the FMT\* route.
+
+**Geometry and docking**
+
+- Spheres bound each craft (CoACD hulls only in Method B).
+- The chaser's attitude follows the target port, so its sphere is fixed in F.
+- "Docked" is a threshold check (§8.1); there is no contact model, and
+  thrusters hold the ports together afterwards.
+
+---
+
+## 11. Design choices and the literature
+
+The approach builds on three papers:
+
+- **Starek et al.**, "Fast, Safe, and Propellant-Efficient Spacecraft Planning
+  under Clohessy-Wiltshire-Hill Dynamics" (arXiv 1601.00042; JGCD 2017).
+  Sampling-based FMT\* over position *and* velocity samples, impulsive edges
+  scored by Δv. Its main contribution is safety: the tree only grows through
+  "actively safe" samples, with a one-burn escape manoeuvre under thruster
+  failures; plume and approach-cone constraints; convex smoothing. The target
+  does not rotate.
+- **Albee et al.**, "A Robust Observation, Planning, and Control Pipeline for
+  Autonomous Rendezvous with Tumbling Targets" (Frontiers in Robotics and AI,
+  2021). A full observe–plan–control pipeline for a non-cooperative tumbling
+  target, at Astrobee scale inside the ISS. A factor graph estimates the target
+  motion and inertia ratios; the plan is a B-spline in the target body frame,
+  rotated to inertial with the predicted tumble; energy cost, SLSQP, offline
+  look-up-table warm start; tube MPC for robustness.
+- **Virgili-Llop et al.**, "A convex-programming-based guidance algorithm to
+  capture a tumbling object on orbit using a spacecraft equipped with a robotic
+  manipulator" (IJRR 2018). Splits capture into a whole-system translation and
+  an arm reconfiguration, each solved by sequential convex programming. The
+  chaser is a sphere; the target keeps its true geometry through signed
+  distances, with a convergence proof for the translation despite the
+  non-convex keep-out. Inertial frame, fixed final time, quadratic cost,
+  line-of-sight cone; air-bearing hardware-in-the-loop tests.
+
+| Aspect | This work (Method D) | Starek | Albee | Virgili-Llop |
+|---|---|---|---|---|
+| Target | rolling or tumbling, known | static | tumbling, spin estimated | tumbling, 0–10 °/s |
+| Relative dynamics | CW, written in the rotating target frame | CW | double integrator | double integrator, inertial |
+| Tumble prediction | torque-free Euler, re-measured every 10 s | n/a | torque-free Euler, estimated inertia ratios | predicted from the initial state |
+| Planning frame | target frame | LVLH | target frame, rotated to inertial | inertial |
+| Warm start | FMT\* | (FMT\* itself, offline neighbour sets) | offline look-up table | none |
+| Optimiser | IPOPT, multiple shooting, exact steps | convex smoothing | SLSQP on B-splines | sequential convex programming |
+| Cost | L1 fuel | Δv | energy | quadratic |
+| Target collision model | sphere | ellipsoid | max-radius ball | true geometry |
+| Feedback | re-plan every 10 s + PD | n/a | tube MPC at 5 Hz | real-time guidance on hardware |
+| Sensing | perfect | perfect | camera + IMU | real sensors |
+
+**What this work takes from each.** FMT\* with velocity sampling and impulsive
+edges from Starek (the inertial-rest sampling is its rotating-frame form);
+target-frame planning with a torque-free tumble prediction from Albee;
+optimisation-based capture of a fast tumbler with piecewise-constant thrust
+and exact discrete dynamics, as in Virgili-Llop. **What is new here:** CW
+gravity written exactly in a tumbling target frame, an L1-fuel FMT\* → IPOPT
+pipeline in that frame with receding-horizon re-prediction, and orbital
+(tens of metres, ~1000 s) scale.
+
+**What they have that this does not.** Estimation and a robustness bound
+(Albee), active safety (Starek), true target geometry with a convergence proof
+(Virgili-Llop), field-of-view, line-of-sight and plume constraints (all
+three), and hardware tests (Virgili-Llop).
+
+### Why Albee uses a double integrator, not CW
+
+CW adds the gravity gradient, about n² × distance of acceleration (n ≈ 1.1e-3
+rad/s at 400 km). Albee's test runs inside the ISS over about 1.5 m and 3
+minutes: everything there orbits together, so there is no relative orbital
+motion, and even in free flight the term would move the chaser by millimetres.
+
+| | Double integrator | CW |
+|---|---|---|
+| 1–2 m, minutes | exact enough | same answer |
+| 20–100 m, 15–20 min (this work) | wrong by metres (a 100 m radial offset drifts ~2 m in 1000 s) | correct |
+| Fuel optimality | misses free orbital drift a plan can use | uses it |
+| Passive safety / abort analysis | not possible (a coast is a straight line) | possible (predicts where a dead chaser drifts) |
+| Complexity | trivial | still linear, closed-form transition matrices |
+
+### Why the others do not plan in the target frame
+
+- **Starek:** the target does not rotate, so its frame is the orbital frame.
+- **Virgili-Llop:** sequential convex programming needs simple linear
+  dynamics. In the target frame the dynamics gain time-varying Coriolis and
+  centrifugal terms, and their convergence proof is built for the inertial
+  double integrator. Their manipulator dynamics are inertial too. The moving
+  geometry becomes time-varying keep-out constraints, which SCP re-linearises
+  at each node anyway.
+- **Albee:** does both: the plan is built in the target body frame (the mating
+  point is fixed there) and rotated to inertial for control.
+
+The frame choice moves the complexity rather than removing it.
+
+| | Target frame (this work) | Inertial frame (Starek, Virgili-Llop) |
+|---|---|---|
+| Goal, keep-out, tube, hulls | constant | moving |
+| Dynamics | time-varying fictitious forces (still linear) | simple |
+| Needs ω(t) prediction | in the dynamics | in the constraints |
+| Suits | docking to a tumbling port; general NLP | convex methods with convergence proofs |
+
+**Should the control loop be inertial?** No. Planning in F is what makes the
+problem tractable. The tracking loop barely depends on the frame: the thrust
+is the same physical force, position errors are the same up to a rotation, and
+velocity errors differ by ω × (position error), under 1 mm/s at centimetre
+errors. The one advantage of an inertial reference (it does not curve) is
+already covered by the cubic interpolation.
+
+### Spheres or hulls, and what the sensor allows
+
+- **A sphere needs only the target's CoM and a radius, not its attitude.** It
+  looks the same at every attitude, so attitude and spin errors, the hardest
+  quantities to estimate on a tumbler, cannot break it. The CoM is not seen
+  directly, but a filter finds it as the point the measured surface rotates
+  about. (`rotating_dock`'s sphere is centred on the docking axis, not the
+  CoM, so for off-axis tumbles it does depend on attitude; Method A's sphere
+  about the ISS CoM does not.)
+- **Range-only sensing** (a single-beam rangefinder) gives distance but no
+  direction. Position is then only weakly observable over time through the
+  orbital dynamics: enough for a reactive minimum-range rule, not for planning.
+  **Scanning or flash 3D lidar**, which real rendezvous systems use, gives a
+  point cloud, enough to estimate position, attitude and spin.
+- **Hulls pay off on big or odd targets.** The Endurance sphere is 34.5 m and
+  forces a 30 m meet point. The thrust to hold off-axis grows like ω⊥² d, so a
+  closer meet point directly widens the dockable tumble range. On the ISS the
+  port is deep in the structure, which no CoM sphere allows. In F the hulls are
+  static, so the rotating frame makes them easy.
+- **The catch:** hulls need the target's full attitude and spin across the
+  horizon. An attitude error θ moves a point at distance L by θ L (1° at 30 m =
+  0.5 m), and spin errors grow it over time, so hulls must be inflated by the
+  current pose uncertainty.
+- **Practice:** missions use a sphere far out and a corridor or cone close in
+  (for example the ISS keep-out sphere plus an approach cone). The suggested
+  layering here: sphere about the estimated CoM while the estimate is poor;
+  CoACD hulls in F, inflated by the pose uncertainty, once it converges; a
+  tube along the docking axis for the last metres.
+
+---
+
+## 12. Assessment and recommended next step
 
 **What the numbers say.**
 
@@ -438,8 +950,8 @@ of the feasibility limit above.
 - **The rotating frame is what makes tumbling targets possible.** It matches
   final_docking where both work (0.430 vs 0.429 m/s at 1 °/s), and docks the
   off-axis tumbles where final_docking cannot. The model is about 160 lines
-  (`frame.py`) plus small solver changes. Its two requirements (§3) are now
-  handled.
+  (`frame.py`) plus small solver changes. Its four numerical requirements
+  (§3) are now handled.
 - **MPPI's robustness was never actually tested.** Every run here is
   deterministic: perfect state, perfect target knowledge, no thruster errors.
   MPPI never had to rescue anything. The receding-horizon IPOPT already has the
@@ -490,7 +1002,7 @@ with the targeted measures above.
 
 ---
 
-## 11. Known limitations
+## 13. Known limitations
 
 - **No sensing or uncertainty.** All controllers read the true state, the true
   target rotation and the true inertia.
@@ -499,10 +1011,26 @@ with the targeted measures above.
   0.06 m/s per 30 s).
 - **Frozen-spin models.**
   - Method C's `PortMotion` freezes ω for each 10 s solve.
-  - FMT\* freezes the whole model for the warm start. That is fine for a warm
-    start, but its route choice may be poor (see the fast-roll result).
+  - FMT\* freezes the whole model at t = 0 for the warm start. IPOPT then uses
+    the time-varying model, so only the route choice (and T1) depends on it.
   - `rotating_dock` predicts ω torque-free over each solve horizon. That is
-    exact here, because gravity-gradient torque is off in the two-Soyuz scene.
+    exact here, because gravity-gradient torque is off in these scenes.
+- **The meet point fixes the tumble limit.** Holding at the meet point needs
+  ω⊥² d of acceleration: 95% of the authority for the Endurance at
+  (0.5, 1, 1) °/s. Faster off-axis tumbles cannot be docked from there.
+- **Fast pure rolls still cost about 0.1 m/s extra** at 10 °/s, because the
+  chaser rolls with the target from the start instead of from the meet point.
+- **No passive safety or abort.** A thruster failure mid-approach is not
+  planned for.
+- **Real-world gaps** (beyond the assumptions in §10), roughly in priority
+  order: relative navigation and target-ω estimation (a filter on lidar or
+  camera data); attitude by RCS rather than unlimited reaction wheels, with its
+  fuel counted; discrete thrusters with a minimum impulse and no plume on the
+  target; approach-corridor and keep-out rules with a defined escape burn;
+  sensor field-of-view and lighting; Monte Carlo testing; a capture and contact
+  model.
+- **The Endurance spin-down is visual only.** It is compressed about 100×
+  and the latch is made rigid by setting the chaser's pose.
 - **Spheres are conservative.** The 24.2 m MPPI sphere on the two-Soyuz scene
   is 7.7 m bigger than the hulls need. That makes the MPPI comparison
   slightly unfavourable to MPPI on distance, but not on fuel.
@@ -516,7 +1044,7 @@ with the targeted measures above.
 
 ---
 
-## 12. How to run everything
+## 14. How to run everything
 
 From the repository root:
 
@@ -533,6 +1061,7 @@ pixi run python examples/Project/rotating_dock/dock.py --spin 1      # Method D
 pixi run python examples/Project/rotating_dock/dock.py --tumble 1 0.5 0.5
 pixi run python examples/Project/rotating_dock/dock.py --viewer --port 8091
 pixi run python examples/Project/rotating_dock/endurance_dock.py --spin 3   # Endurance target
+pixi run python examples/Project/rotating_dock/endurance_dock.py --spin 3 --viewer --port 8091   # + spin-down
 ```
 
 Comparing against final_docking itself needs its files. Check the branch out
@@ -550,7 +1079,7 @@ From WSL, open viewers with `explorer.exe http://localhost:8080`.
 
 ---
 
-## 13. Glossary
+## 15. Glossary
 
 | Term | Meaning |
 |---|---|
@@ -566,5 +1095,9 @@ From WSL, open viewers with `explorer.exe http://localhost:8080`.
 | MPPI | Model Predictive Path Integral: sample control sequences, roll out, softmax-average by cost |
 | Meet / hold point | point on the docking axis where the chaser stops before the final approach |
 | Tube | final-approach constraint: within 1 m of the docking axis, in front of the port |
+| Exact step / `discretize` | one interval of the linear rotating-frame model solved by a matrix exponential |
+| Cubic Hermite | interpolation from end values and end slopes; used for the tracking reference |
+| Inertial rest | in F, the velocity `−ω × ρ` of a point at rest in space; FMT\* samples around it |
+| Inertial path | a plan drawn with the predicted attitude at each time: the path the chaser flies in space |
 | Latch | docking condition: ports within 0.15 m, aligned, slow |
 | CoACD | Collision-Aware Convex Decomposition: splits a mesh into convex pieces |
