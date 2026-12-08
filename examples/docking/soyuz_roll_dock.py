@@ -1,22 +1,5 @@
 """Soyuz docks with a Soyuz that rolls 1 deg/s about its docking axis (mjorbit).
 
-  0. setup     two Soyuz on a 400 km orbit; the target rolls about its docking
-               axis (its centre of mass is on that axis, so the port stays put)
-  1. warm start  FMT* (soyuz_roll_fmt.py) from the chaser to the meet point,
-               MEET m out on the docking axis, at rest, outside the keep-out
-               spheres around both craft (soyuz_roll_scene.py)
-  2. approach  IPOPT (soyuz_roll_ipopt.py, "keepout" mode) re-solves every
-               REPLAN s, warm-started by FMT* and then by its last plan, to
-               reach the meet point. The chaser holds a fixed attitude.
-  3. final     at the meet point: the reaction wheels start the same 1 deg/s
-               roll as the target, and IPOPT ("tube" mode) flies straight in,
-               inside a TUBE m tube around the docking axis, ending at the
-               port at DOCK_SPEED.
-  4. docked    when the ports meet within the latch envelope.
-
-Between solves the chaser follows the latest plan: planned thrust + PD on the
-planned state. Run from the repository root:
-
     pixi run python examples/docking/soyuz_roll_dock.py                    # summary
     pixi run python examples/docking/soyuz_roll_dock.py --start 60 -70 10  # other spawn
     pixi run python examples/docking/soyuz_roll_dock.py --plot     # + soyuz_roll_dock.png
@@ -37,16 +20,17 @@ from soyuz_roll_ipopt import N, Solver, gravity_gradient
 from soyuz_roll_scene import MASS, THRUST_MAX, TORQUE_MAX, Scene, orbit_model
 
 SIM_DT = 0.01  # s
-SPIN = 1.0  # deg/s, target roll rate
-MEET = 20.0  # m, meet point distance from the target port, on the docking axis
-SAFETY = 2.0  # m, extra margin on the keep-out spheres
-REPLAN, LAST_REPLAN = 10.0, 20.0  # s between solves; no new solve with less time left
-FINAL_TIME = 300.0  # s, meet point -> port
-TUBE = 1.0  # m, tube radius around the docking axis (final approach)
-DOCK_SPEED = 0.05  # m/s, closing speed at contact
-ATT_WN = 0.1  # rad/s, attitude loop bandwidth (reaction wheels)
+SPIN = 1.0  # deg/s
+MEET = 20.0  # m
+SAFETY = 2.0  # m
+REPLAN = 10.0 # s
+LAST_REPLAN = 20.0  # s
+FINAL_TIME = 300.0  # s
+TUBE = 1.0  # m
+DOCK_SPEED = 0.05  # m/s
+ATT_WN = 0.1  # rad/s
 LATCH = dict(sep=0.15, att=10.0, vel=0.2, rate=0.1)  # m, deg, m/s, rad/s
-U_MAX = THRUST_MAX / np.sqrt(3)  # N per world axis in IPOPT, fits the body box at any attitude
+U_MAX = THRUST_MAX / np.sqrt(3)  # N per world axis in IPOPT
 
 
 def circular_orbit(alt_km=400.0, inc_deg=51.6):
@@ -57,7 +41,6 @@ def circular_orbit(alt_km=400.0, inc_deg=51.6):
 
 
 def att_error(R_ref, R):
-    """Rotation vector (rad, world frame) from R_ref to R."""
     q, e = np.zeros(4), np.zeros(3)
     mujoco.mju_mat2Quat(q, (R_ref.T @ R).ravel())
     mujoco.mju_quat2Vel(e, q if q[0] >= 0 else -q, 1.0)
@@ -65,7 +48,6 @@ def att_error(R_ref, R):
 
 
 def interp(t, ts, xs):
-    """Linear interpolation of the rows of xs (len(ts), k) at times t."""
     return np.stack([np.interp(t, ts, xs[:, i]) for i in range(xs.shape[1])], 1)
 
 
@@ -86,30 +68,27 @@ def follow(plan, tau, x, goal, wn=0.2, zeta=1.0):
 
 class Mission:
     def __init__(self, start, spin_deg_s=SPIN):
-        # --- 0. setup -------------------------------------------------------------
         self.spin = spin_deg_s
         self.sc = sc = Scene()
         self.r_eci, self.v_eci = circular_orbit()
         self.model = orbit_model(SIM_DT)
         self.data = d = self.model.make_data(orbit=OrbitInit(R_eci=self.r_eci, V_eci=self.v_eci))
         port_local = sc.m.body_pos[sc.m.body("chaser_port").id]
-        self.R0 = sc.R_port  # docked chaser attitude (its port frame = the target port frame)
+        self.R0 = sc.R_port
         q = np.zeros(4)
         mujoco.mju_mat2Quat(q, self.R0.ravel())
         d.qpos[sc.c_qpos:sc.c_qpos + 3] = np.asarray(start) - self.R0 @ port_local
         d.qpos[sc.c_qpos + 3:sc.c_qpos + 7] = q
         d.qvel[:] = 0.0
-        w = np.radians(spin_deg_s) * sc.axis  # target roll, about the axis through its CoM
-        origin = sc.d.xpos[sc.target_id]  # target body origin (body frame = world at t = 0)
+        w = np.radians(spin_deg_s) * sc.axis
+        origin = sc.d.xpos[sc.target_id]
         d.qvel[sc.t_dof:sc.t_dof + 6] = np.r_[np.cross(w, origin - sc.com), w]
         mjo_forward(self.model, d)
 
-        # Keep-out: |p + c - c_t| >= R_keep for the chaser port p.
         self.c = self.R0 @ sc.c_body
         self.R_keep = sc.R_t + sc.R_c + SAFETY
         self.meet = sc.port + MEET * sc.axis
 
-        # --- 1. FMT* warm start --------------------------------------------------
         free = lambda P: np.linalg.norm(P + self.c - sc.c_t, axis=1) >= self.R_keep  # noqa: E731
         G0 = gravity_gradient(self.r_eci, self.v_eci, [0.0])[0]
         self.fmt = FMT(G0, free).plan(np.r_[start, 0, 0, 0], np.r_[self.meet, 0, 0, 0], sc.c_t)
@@ -121,7 +100,6 @@ class Mission:
         self.t_meet = self.t_docked = None
         self.solves, self.min_keepout = [], np.inf
 
-    # --- IPOPT, re-solved every REPLAN s -------------------------------------------
     def replan(self, t, x, pt, vt, axis):
         t_end = self.T1 if self.phase == "approach" else self.t_meet + FINAL_TIME
         T = t_end - t
@@ -160,7 +138,6 @@ class Mission:
         if sol["success"] or not same:
             self.plan, self.plan_time = dict(sol, phase=self.phase), t
 
-    # --- controller, called every simulation step ----------------------------------
     def __call__(self, t):
         sc, d = self.sc, self.data
         (p, v, Rc, wc), (pt, vt, Rt, wt) = sc.ports(d.qpos, d.qvel)
@@ -238,7 +215,6 @@ def summary(ms, fuel):
 
 
 def plot(ms, log, path="soyuz_roll_dock.png"):
-    """Top view of the path (world x-y) and the time histories."""
     import matplotlib.pyplot as plt
 
     L = {k: np.asarray(v) for k, v in log.items()}
@@ -276,7 +252,6 @@ def plot(ms, log, path="soyuz_roll_dock.png"):
 
 
 def view(ms, speed=25.0):
-    """Live 3D view in the browser (mjorbit viewer). Speed buttons in the panel."""
     from viewer import MjOrbitViewer
     from viewer.viewer import _SPEED_OPTIONS
 
@@ -297,7 +272,7 @@ def view(ms, speed=25.0):
                 print(f"t = {when:6.0f} s  {name}", flush=True)
         return ctrl
 
-    v.run(duration=None, action_fn=step)  # keeps running (docked) until Ctrl+C
+    v.run(duration=None, action_fn=step)
 
 
 def main():
