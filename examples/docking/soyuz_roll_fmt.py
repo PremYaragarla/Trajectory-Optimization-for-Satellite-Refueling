@@ -1,18 +1,7 @@
 """FMT* warm start: a quick, low-fuel, collision-free path to the meet point.
 
 Fast Marching Tree (Starek et al., arXiv 1601.00042, Alg. 1) under
-Clohessy-Wiltshire (CW) dynamics, in mjorbit's world frame:
-
-  state     x = [p, v] of the chaser port (m, m/s)
-  dynamics  x' = A x,  A = [[0, I], [G, 0]],  G = n^2 (3 r r^T - I)
-            (gravity gradient of the reference orbit, frozen at plan time)
-  samples   Halton points in a box of positions and velocities, kept if they
-            are outside the keep-out spheres
-  edges     two-impulse transfer in time T:  x_f = Phi(T)(x_0 + B dv1) + B dv2,
-            cost |dv1| + |dv2| (delta-v, m/s), best T from DURATIONS;
-            collision-checked every EDGE_DT s along the coasting arc
-  result    the cheapest tree path start -> goal, as states every EDGE_DT s
-            plus the impulses; IPOPT uses it as its initial guess.
+Clohessy-Wiltshire (CW) dynamics, in mjorbit's world frame
 """
 
 from __future__ import annotations
@@ -30,24 +19,20 @@ B = np.vstack([np.zeros((3, 3)), np.eye(3)])
 
 class FMT:
     def __init__(self, G, free, n=400, j_max=0.3, v_max=0.2, seed=0):
-        """G: 3x3 gravity-gradient matrix. free(P) -> bool array, True if the
-        positions P (k, 3) are outside the keep-out zones."""
         self.free, self.n, self.j_max, self.v_max, self.seed = free, n, j_max, v_max, seed
         A = np.block([[np.zeros((3, 3)), np.eye(3)], [G, np.zeros((3, 3))]])
         k_max = int(max(DURATIONS) / EDGE_DT)
-        self.Phi = [expm(A * EDGE_DT * k) for k in range(k_max + 1)]  # Phi at 0, 5, 10, ... s
+        self.Phi = [expm(A * EDGE_DT * k) for k in range(k_max + 1)]
 
     def phi(self, T):
         return self.Phi[int(round(T / EDGE_DT))]
 
     def steer(self, x0, xf, T):
-        """Two impulses (dv1 at the start, dv2 at the end) taking x0 to xf in T s."""
         P = self.phi(T)
         dv = np.linalg.solve(np.hstack([P @ B, B]), xf - P @ x0)
         return dv[:3], dv[3:]
 
     def arc(self, x0, xf, T):
-        """States every EDGE_DT s along the transfer (after dv1)."""
         x = x0 + B @ self.steer(x0, xf, T)[0]
         return np.array([self.Phi[k] @ x for k in range(int(round(T / EDGE_DT)) + 1)])
 
@@ -71,12 +56,11 @@ class FMT:
         return S[self.free(S[:, :3])][: self.n]
 
     def plan(self, x_start, x_goal, centre):
-        """FMT* from x_start to x_goal (6-vectors). centre: keep-out centre (sample box)."""
         tic = time.perf_counter()
         X = np.vstack([x_start, x_goal, self.samples(x_start, x_goal, centre)])
         J, T = self.costs(X)
         M, start, goal, j_max = len(X), 0, 1, self.j_max
-        for _ in range(4):  # widen the neighbour radius if the tree gets stuck
+        for _ in range(4):
             cost, parent = np.full(M, np.inf), np.full(M, -1)
             cost[start] = 0.0
             unvisited, open_ = np.ones(M, bool), np.zeros(M, bool)
@@ -107,7 +91,6 @@ class FMT:
             path.append(parent[path[-1]])
         path = path[::-1]
 
-        # Dense trajectory and impulses along the path.
         t, xs, impulses, t0 = [0.0], [X[start]], [], 0.0
         for a, b in zip(path[:-1], path[1:]):
             dv1, dv2 = self.steer(X[a], X[b], T[a, b])
@@ -116,6 +99,6 @@ class FMT:
             t += list(t0 + EDGE_DT * np.arange(1, len(arc)))
             xs += list(arc[1:])
             t0 += T[a, b]
-        xs[-1] = X[goal]  # arrive with the second impulse applied
+        xs[-1] = X[goal]
         return dict(t=np.array(t), x=np.array(xs), impulses=impulses, hops=len(path) - 1,
                     fuel=float(cost[goal]), duration=t0, plan_time=time.perf_counter() - tic)
