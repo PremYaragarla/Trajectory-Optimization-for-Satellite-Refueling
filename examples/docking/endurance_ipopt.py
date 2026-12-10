@@ -13,7 +13,6 @@ N = 40  # shooting intervals
 
 
 def gravity_gradient(r_eci, v_eci, times):
-    (s after r_eci, v_eci): one 3x3 matrix per time."""
     r_eci, v_eci = np.asarray(r_eci, float), np.asarray(v_eci, float)
     n = np.sqrt(GM_EARTH / np.linalg.norm(r_eci) ** 3)
     e_r = r_eci / np.linalg.norm(r_eci)
@@ -66,7 +65,6 @@ class Solver:
         self.opti, self.X, self.Up, self.Um, self.U, self.P, self.G = opti, X, Up, Um, U, P, G
 
     def solve(self, x0, xf, T, G, a, b, r, guess):
-        a, b, r: constraint data (see __init__). guess = (x (N+1, 6), u (N, 3))."""
         o, P = self.opti, self.P
         for Gk, val in zip(self.G, G):
             o.set_value(Gk, val)

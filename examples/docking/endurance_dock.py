@@ -47,7 +47,6 @@ def interp(t, ts, xs):
 
 
 def follow(plan, tau, x, goal, wn=0.2, zeta=1.0):
-    After the plan ends: PD onto goal = (p, v)."""
     t, dt = plan["t"], plan["t"][1] - plan["t"][0]
     if tau >= t[-1]:
         u, (p, v) = np.zeros(3), goal
@@ -164,7 +163,6 @@ class Mission:
 
 
 def run(ms, log=None):
-    If log is a dict, it is filled every 1 s for plot()."""
     fuel, t_stop = 0.0, ms.T1 + FINAL_TIME + 300.0
     while ms.data.time < t_stop:
         ctrl = ms(ms.data.time)
