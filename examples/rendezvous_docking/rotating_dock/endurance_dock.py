@@ -39,7 +39,7 @@ import numpy as np  # noqa: E402
 dock.THRUST_MAX = scene.THRUST_MAX
 dock.U_MAX = scene.THRUST_MAX / np.sqrt(3)
 dock.FINAL_TIME /= SPEEDUP
-dock.REPLAN /= SPEEDUP
+dock.REPLAN = 10.0  # s between IPOPT solves: kept at the original 10 s (fewer solves, faster)
 dock.LAST_REPLAN /= SPEEDUP
 fmt.DURATIONS = tuple(d / SPEEDUP for d in fmt.DURATIONS)
 fmt.EDGE_DT /= SPEEDUP
