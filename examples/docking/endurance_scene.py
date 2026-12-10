@@ -1,24 +1,4 @@
-"""Scene for the rolling-target docking: Soyuz chaser, Endurance target, keep-out spheres.
-
-  target   passive Endurance (the Interstellar ring ship, meshes from the STL
-           files in examples/docking/assets/endurance): 500 t, 64 m ring, centre
-           of mass on its spin/docking axis, so it rolls about that axis
-           (endurance_dock.py gives it 1 deg/s). Docking port on the hub,
-           12.7 m from the centre of mass, facing +x.
-  chaser   Soyuz with 6 actuators: 3 thrusters (+-400 N per body axis) and
-           3 reaction wheels (+-150 N m). Its centre of mass is on its port, so
-           "chaser position" = "chaser port position".
-
-Collision model: one keep-out sphere per craft, sized from the mesh vertices.
-The target sphere is centred on the roll axis, so it covers the target at every
-roll angle. Keep-out holds when
-    |p + c - c_t| >= R_t + R_c + margin
-with p the chaser port, c the (fixed) offset from the chaser port to its sphere
-centre, c_t / R_t the target sphere and R_c the chaser sphere radius.
-
-The scene is written as XML here (no separate .xml file needed); it loads the
-Soyuz and Endurance meshes from examples/docking/assets.
-"""
+"""Scene for the rolling-target docking: Soyuz chaser, Endurance target, keep-out spheres."""
 
 from __future__ import annotations
 
@@ -38,7 +18,6 @@ THRUST_MAX = 400.0  # N per body axis
 TORQUE_MAX = 150.0  # N m per body axis
 TARGET_MASS = 5.0e5  # kg, Endurance
 TARGET_INERTIA = "1.468e8 1.558e8 2.777e8"  # kg m^2, principal; spin axis = body z
-# STL frame -> centre of mass (the mesh origin is not the centre of mass).
 MESH_OFFSET = "-0.05284316 0.20182162 -0.05973520"
 
 XML = f"""
@@ -93,7 +72,6 @@ XML = f"""
 
 
 def scene_path() -> Path:
-    """Write the scene XML once to the temp folder and return its path."""
     path = Path(tempfile.gettempdir()) / "endurance_scene.xml"
     if not path.exists() or path.read_text() != XML:
         path.write_text(XML)
@@ -101,7 +79,6 @@ def scene_path() -> Path:
 
 
 def orbit_model(timestep=0.01):
-    """mjorbit model: orbital relative motion on, other perturbations off."""
     spec = MjoSpec.from_xml_path(str(scene_path()))
     for flag in ("use_j2", "use_drag", "use_srp", "use_magnetic", "use_gravity_gradient"):
         setattr(spec.mjorbit, flag, False)
@@ -109,8 +86,6 @@ def orbit_model(timestep=0.01):
 
 
 class Scene:
-    """Plain MuJoCo copy of the scene, used for geometry and measurements."""
-
     def __init__(self):
         self.m = m = mujoco.MjModel.from_xml_path(str(scene_path()))
         self.d = mujoco.MjData(m)
@@ -121,13 +96,11 @@ class Scene:
         self.c_qpos = int(m.jnt_qposadr[m.body_jntadr[self.chaser_id]])
         self.J = np.diag(m.body_inertia[self.chaser_id])  # chaser inertia (principal axes = body axes)
 
-        # Target port and docking axis (points out of the port, away from the target).
         self.port = self.d.site_xpos[self.t_site].copy()
         self.R_port = self.d.site_xmat[self.t_site].reshape(3, 3).copy()
         self.axis = -self.R_port[:, 0]  # port x points into the target
         self.com = self.d.xipos[self.target_id].copy()  # on the axis: the roll centre
 
-        # Keep-out spheres.
         pts_t = self._vertices(self.target_id, group=2)
         s = (pts_t - self.port) @ self.axis
         self.c_t = self.port + 0.5 * (s.min() + s.max()) * self.axis  # on the roll axis
@@ -143,7 +116,6 @@ class Scene:
         self.c_body = self.d.xmat[self.chaser_id].reshape(3, 3).T @ (centre - p_c)
 
     def _vertices(self, body, group):
-        """World positions of the mesh vertices of one craft's mesh geoms in `group`."""
         m, d, out = self.m, self.d, []
         for g in range(m.ngeom):
             if m.body_rootid[m.geom_bodyid[g]] != body or m.geom_type[g] != mujoco.mjtGeom.mjGEOM_MESH or m.geom_group[g] != group:
@@ -154,7 +126,6 @@ class Scene:
         return np.vstack(out)
 
     def ports(self, qpos, qvel):
-        """((p, v, R, w) of the chaser port, (p, v, R, w) of the target port), world frame."""
         m, d = self.m, self.d
         d.qpos[:], d.qvel[:] = qpos, qvel
         mujoco.mj_kinematics(m, d)
