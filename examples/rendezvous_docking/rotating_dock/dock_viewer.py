@@ -10,7 +10,7 @@ from __future__ import annotations
 import mujoco
 import numpy as np
 from dock import SAFETY, TUBE, U_MAX
-from scene import MASS, THRUST_MAX
+from scene import MASS
 
 
 class SpinDown:
@@ -19,9 +19,8 @@ class SpinDown:
     docking scene: the chaser docks on the spin axis, so it fires its RCS as a
     couple (two thrusters on opposite sides, firing opposite ways), a pure torque
     against the spin. The latch is made rigid (the chaser pose is slaved to the target
-    each step) and the target's spin is ramped down smoothly over DURATION s; the
-    real time the Soyuz's thrusters would need is printed alongside, since the
-    animation is compressed. Not part of the mission or its delta-v."""
+    each step) and the target's spin is ramped down smoothly over DURATION s
+    (compressed; not the real de-spin time). Not part of the mission or its delta-v."""
 
     DELAY, DURATION = 10.0, 120.0  # s after the latch; s of de-spin (compressed)
     ARM = 1.5  # m, RCS thruster offset from the chaser axis (Soyuz hull radius ~1.4 m)
@@ -51,11 +50,6 @@ class SpinDown:
         self.rel = (Rt.T @ (pc - pt), Rt.T @ Rc)  # chaser body in target body axes
         w_b = d.qvel[sc.t_dof + 3 : sc.t_dof + 6].copy()
         self.w0 = float(np.linalg.norm(w_b))
-        # Real de-spin time: target angular momentum / RCS couple (2 x thrust x arm).
-        w = Rt @ w_b
-        J = Rt @ np.diag(sc.m.body_inertia[sc.target_id]) @ Rt.T
-        self.torque = 2 * THRUST_MAX * self.ARM
-        self.real_time = float(np.linalg.norm(J @ w) / self.torque)
 
     def apply(self, t):
         """Call before each step once docked: de-spin the target, carry the chaser."""
@@ -297,9 +291,7 @@ class Overlay:
                 f"**{ms.label}**  \n**DOCKED: stack {state}**  \n"
                 f"**spin** = {np.degrees(sd.rate):.3f} deg/s "
                 f"({np.degrees(sd.rate) / 6:.3f} rpm)  \n"
-                f"**mission delta-v** = {dv:.3f} m/s  \n"
-                f"de-spin shown over {sd.DURATION:.0f} s; an RCS couple of 2 x {THRUST_MAX:.0f} N "
-                f"at +-{sd.ARM:g} m ({sd.torque:.0f} N m) would take {sd.real_time / 60:.0f} min"
+                f"**mission delta-v** = {dv:.3f} m/s"
             )
             return
         a_max = U_MAX / MASS
@@ -355,8 +347,7 @@ def view(ms, speed=25.0, port=8080, spindown=False):
             if first:
                 print(
                     f"t = {data.time:6.0f} s  de-spin: {np.degrees(sd.w0):.2f} deg/s -> 0 over "
-                    f"{sd.DURATION:.0f} s (real Soyuz thrusters: {sd.real_time / 60:.0f} min); "
-                    "viewer slowed to 5x",
+                    f"{sd.DURATION:.0f} s; viewer slowed to 5x",
                     flush=True,
                 )
                 i = min(range(len(_SPEED_OPTIONS)), key=lambda k: abs(_SPEED_OPTIONS[k] - 5.0))
