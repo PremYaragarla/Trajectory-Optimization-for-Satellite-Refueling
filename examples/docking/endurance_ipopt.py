@@ -1,16 +1,4 @@
-"""Minimum-fuel trajectory with CasADi + IPOPT (direct multiple shooting).
-
-  state     x = [p, v] of the chaser port, mjorbit world frame (m, m/s)
-  control   u = u+ - u- (N), 0 <= u+, u- <= U_MAX per axis. U_MAX = 400/sqrt(3) N,
-            so the thrust fits the +-400 N body-axis thrusters at any attitude
-  dynamics  p'' = G(t) p + u / m,  G = n^2 (3 r r^T - I)   (CW, exact r(t)),
-            RK4 over N intervals of dt = T / N, u and G constant per interval
-  cost      fuel = sum dt |u+ + u-|_1 / m   (delta-v, m/s)
-  s.t.      x_0 = measured state,  x_N = goal state,  and on every node one of
-    "keepout" (approach):  |p_k + c - c_t| >= R            (keep-out spheres)
-    "tube"    (final):     |lateral offset from the docking axis| <= rho,
-                           and in front of the port (s >= 0)
-"""
+"""Minimum-fuel trajectory with CasADi + IPOPT (direct multiple shooting)."""
 
 from __future__ import annotations
 
@@ -25,7 +13,6 @@ N = 40  # shooting intervals
 
 
 def gravity_gradient(r_eci, v_eci, times):
-    """G(t) = n^2 (3 r r^T - I) of the circular reference orbit at `times`
     (s after r_eci, v_eci): one 3x3 matrix per time."""
     r_eci, v_eci = np.asarray(r_eci, float), np.asarray(v_eci, float)
     n = np.sqrt(GM_EARTH / np.linalg.norm(r_eci) ** 3)
@@ -38,7 +25,6 @@ def gravity_gradient(r_eci, v_eci, times):
 
 class Solver:
     def __init__(self, mass, u_max, mode):
-        """mode: "keepout" or "tube" (see the module docstring)."""
         self.m, self.mode, self.u_max = mass, mode, u_max
         opti = ca.Opti()
         X = opti.variable(6, N + 1)
@@ -80,7 +66,6 @@ class Solver:
         self.opti, self.X, self.Up, self.Um, self.U, self.P, self.G = opti, X, Up, Um, U, P, G
 
     def solve(self, x0, xf, T, G, a, b, r, guess):
-        """Plan T s from x0 to xf. G: N gravity-gradient matrices (one per interval).
         a, b, r: constraint data (see __init__). guess = (x (N+1, 6), u (N, 3))."""
         o, P = self.opti, self.P
         for Gk, val in zip(self.G, G):
