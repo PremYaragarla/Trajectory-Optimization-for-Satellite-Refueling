@@ -1,28 +1,4 @@
-"""Soyuz docks with the Endurance, which rolls 1 deg/s about its docking axis (mjorbit).
-
-  0. setup     Soyuz chaser and Endurance target on a 400 km orbit; the target
-               rolls about its docking axis (its centre of mass is on that axis,
-               so the port stays put)
-  1. warm start  FMT* (endurance_fmt.py) from the chaser to the meet point,
-               MEET m out on the docking axis, at rest, outside the keep-out
-               spheres around both craft (endurance_scene.py)
-  2. approach  IPOPT (endurance_ipopt.py, "keepout" mode) re-solves every
-               REPLAN s, warm-started by FMT* and then by its last plan, to
-               reach the meet point. The chaser holds a fixed attitude.
-  3. final     at the meet point: the reaction wheels start the same 1 deg/s
-               roll as the target, and IPOPT ("tube" mode) flies straight in,
-               inside a TUBE m tube around the docking axis, ending at the
-               port at DOCK_SPEED.
-  4. docked    when the ports meet within the latch envelope.
-
-Between solves the chaser follows the latest plan: planned thrust + PD on the
-planned state. Run from the repository root:
-
-    pixi run python examples/docking/endurance_dock.py                    # summary
-    pixi run python examples/docking/endurance_dock.py --start 60 -70 10  # other spawn
-    pixi run python examples/docking/endurance_dock.py --plot     # + endurance_dock.png
-    pixi run python examples/docking/endurance_dock.py --viewer   # 3D, http://localhost:8080
-"""
+"""Soyuz docks with the Endurance, which rolls 1 deg/s about its docking axis (mjorbit)."""
 
 from __future__ import annotations
 
@@ -60,7 +36,6 @@ def circular_orbit(alt_km=400.0, inc_deg=51.6):
 
 
 def att_error(R_ref, R):
-    """Rotation vector (rad, world frame) from R_ref to R."""
     q, e = np.zeros(4), np.zeros(3)
     mujoco.mju_mat2Quat(q, (R_ref.T @ R).ravel())
     mujoco.mju_quat2Vel(e, q if q[0] >= 0 else -q, 1.0)
@@ -68,12 +43,10 @@ def att_error(R_ref, R):
 
 
 def interp(t, ts, xs):
-    """Linear interpolation of the rows of xs (len(ts), k) at times t."""
     return np.stack([np.interp(t, ts, xs[:, i]) for i in range(xs.shape[1])], 1)
 
 
 def follow(plan, tau, x, goal, wn=0.2, zeta=1.0):
-    """World thrust tau s into `plan`: planned thrust + PD on the planned state.
     After the plan ends: PD onto goal = (p, v)."""
     t, dt = plan["t"], plan["t"][1] - plan["t"][0]
     if tau >= t[-1]:
@@ -89,7 +62,6 @@ def follow(plan, tau, x, goal, wn=0.2, zeta=1.0):
 
 class Mission:
     def __init__(self, start, spin_deg_s=SPIN):
-        # --- 0. setup -------------------------------------------------------------
         self.spin = spin_deg_s
         self.sc = sc = Scene()
         self.r_eci, self.v_eci = circular_orbit()
@@ -108,12 +80,10 @@ class Mission:
         d.qvel[sc.t_dof:sc.t_dof + 6] = np.r_[np.cross(w, origin - sc.com), R_t.T @ w]
         mjo_forward(self.model, d)
 
-        # Keep-out: |p + c - c_t| >= R_keep for the chaser port p.
         self.c = self.R0 @ sc.c_body
         self.R_keep = sc.R_t + sc.R_c + SAFETY
         self.meet = sc.port + MEET * sc.axis
 
-        # --- 1. FMT* warm start --------------------------------------------------
         free = lambda P: np.linalg.norm(P + self.c - sc.c_t, axis=1) >= self.R_keep  # noqa: E731
         G0 = gravity_gradient(self.r_eci, self.v_eci, [0.0])[0]
         self.fmt = FMT(G0, free).plan(np.r_[start, 0, 0, 0], np.r_[self.meet, 0, 0, 0], sc.c_t)
@@ -125,7 +95,6 @@ class Mission:
         self.t_meet = self.t_docked = None
         self.solves, self.min_keepout = [], np.inf
 
-    # --- IPOPT, re-solved every REPLAN s -------------------------------------------
     def replan(self, t, x, pt, vt, axis):
         t_end = self.T1 if self.phase == "approach" else self.t_meet + FINAL_TIME
         T = t_end - t
@@ -140,14 +109,14 @@ class Mission:
             xg = interp(node_t, self.plan["t"] + self.plan_time, self.plan["x"])
             ug = interp(node_t[:-1] + dt / 2, self.plan["t"][:-1] + self.plan_time + self.plan["t"][1] / 2,
                         self.plan["u"])
-        elif self.phase == "approach":  # warm start: FMT*, its impulses spread over one interval
+        elif self.phase == "approach":
             xg = interp(node_t, self.fmt["t"], self.fmt["x"])
             ug = np.zeros((N, 3))
             for ti, dv in self.fmt["impulses"]:
                 k = min(int((ti - t) // dt), N - 1)
                 if k >= 0:
                     ug[k] += MASS * dv / dt
-        else:  # warm start: straight line to the port
+        else:
             s = np.linspace(0, 1, N + 1)[:, None]
             xg = np.hstack([x[:3] + s * (pt - x[:3]), np.tile((pt - x[:3]) / T, (N + 1, 1))])
             ug = np.zeros((N, 3))
@@ -164,7 +133,6 @@ class Mission:
         if sol["success"] or not same:
             self.plan, self.plan_time = dict(sol, phase=self.phase), t
 
-    # --- controller, called every simulation step ----------------------------------
     def __call__(self, t):
         sc, d = self.sc, self.data
         (p, v, Rc, wc), (pt, vt, Rt, wt) = sc.ports(d.qpos, d.qvel)
@@ -181,14 +149,13 @@ class Mission:
             self.docked, self.t_docked = True, t
             self.latch = dict(sep=sep, att=att, vel=np.linalg.norm(v - vt), rate=rate)
 
-        if self.docked:  # hold the ports together
+        if self.docked:
             F = MASS * (0.04 * (pt - p) + 0.4 * (vt - v))
         else:
             self.replan(t, x, pt, vt, axis)
             goal = (self.meet, np.zeros(3)) if self.phase == "approach" else (pt, vt)
             F = follow(self.plan, t - self.plan_time, x, goal)
 
-        # Attitude: fixed docked attitude on the approach, then roll with the target port.
         R_ref, w_ref = (self.R0, np.zeros(3)) if self.phase == "approach" else (Rt, wt)
         e = att_error(R_ref, Rc)
         tau = -sc.J @ (ATT_WN**2 * (Rc.T @ e) + 2 * ATT_WN * (Rc.T @ (wc - w_ref)))
@@ -197,7 +164,6 @@ class Mission:
 
 
 def run(ms, log=None):
-    """Fly the mission in mjorbit; returns the fuel used (delta-v, m/s).
     If log is a dict, it is filled every 1 s for plot()."""
     fuel, t_stop = 0.0, ms.T1 + FINAL_TIME + 300.0
     while ms.data.time < t_stop:
@@ -242,7 +208,6 @@ def summary(ms, fuel):
 
 
 def plot(ms, log, path="endurance_dock.png"):
-    """Top view of the path (world x-y) and the time histories."""
     import matplotlib.pyplot as plt
 
     L = {k: np.asarray(v) for k, v in log.items()}
