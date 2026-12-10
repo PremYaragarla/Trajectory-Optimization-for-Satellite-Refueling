@@ -11,7 +11,7 @@ In the viewer, once the ports latch, the docked stack is de-spun to rest (the
 film's spin-down, for the visualization only; dock_viewer.SpinDown): the latch goes
 rigid and the spin ramps to zero.
 
-    pixi run python examples/rendezvous_docking/rotating_dock/endurance_dock.py  # 10 deg/s roll
+    pixi run python examples/rendezvous_docking/rotating_dock/endurance_dock.py  # 30 deg/s roll
     pixi run python examples/rendezvous_docking/rotating_dock/endurance_dock.py --spin 3
     pixi run python examples/rendezvous_docking/rotating_dock/endurance_dock.py --tumble 0.5 0.5 1
     pixi run python examples/rendezvous_docking/rotating_dock/endurance_dock.py --viewer --port 8091
@@ -46,7 +46,7 @@ fmt.EDGE_DT /= SPEEDUP
 n, j_max, v_max, seed = fmt.FMT.__init__.__defaults__
 fmt.FMT.__init__.__defaults__ = (n, j_max * SPEEDUP, v_max * SPEEDUP, seed)  # dv ~ 1/T
 dock_viewer.SpinDown.DELAY, dock_viewer.SpinDown.DURATION = 2.0, 20.0  # was 10 s, 120 s
-dock.SPIN = 10.0  # deg/s default roll, was 1 (more dramatic); --spin still overrides
+dock.SPIN = 30.0  # deg/s default roll, was 1 (more dramatic); --spin still overrides
 
 MEET = 30.0  # m, as final_endurance
 
