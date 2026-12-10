@@ -106,14 +106,16 @@ class Overlay:
     * meet point (green), docking axis and the 1 m final-approach tube (green)
     * sidebar readout: phase, delta-v, separation, attitude, solves, hold load
 
-    With guides=False (the demo default, Soyuz and Endurance; dock.py --guides
-    turns them back on) only the keep-out spheres and the readout are drawn: no
-    plan, FMT*, meet point, tube or spin-down thruster plume.
+    With guides=False (the demo default; --guides turns them back on) there is no
+    plan, FMT*, meet point, tube or spin-down thruster plume. With keepout=False
+    (the Soyuz demo default; --keepout turns them back on) the keep-out spheres are
+    hidden too, leaving just the spacecraft and the readout.
     """
 
-    def __init__(self, viewer, ms, guides=True):
+    def __init__(self, viewer, ms, guides=True, keepout=True):
         self.v, self.ms, self.server = viewer, ms, viewer.server
         self.guides = guides
+        self.keepout = keepout
         self._h = {}
         self.readout = self.server.gui.add_markdown("**phase** = approach")
         self._cache = {}  # id(plan) -> its inertial path (fixed until the next re-plan)
@@ -171,28 +173,29 @@ class Overlay:
         k = self.v._local_scene_scale
         ct = self._render(world(self.ms.c_t_F[None]))[0]
         cc = self._render((p + Rc @ sc.c_body)[None])[0]
-        self._set(
-            "target_sphere",
-            lambda: self.server.scene.add_icosphere(
-                "/local_scene/dock/target_sphere",
-                radius=(sc.R_t + SAFETY) * k,
-                color=(230, 80, 80),
-                wireframe=True,
-                opacity=0.25,
-                position=tuple(ct),
-            ),
-        )
-        self._set(
-            "chaser_sphere",
-            lambda: self.server.scene.add_icosphere(
-                "/local_scene/dock/chaser_sphere",
-                radius=sc.R_c * k,
-                color=(80, 140, 230),
-                wireframe=True,
-                opacity=0.25,
-                position=tuple(cc),
-            ),
-        )
+        if self.keepout:
+            self._set(
+                "target_sphere",
+                lambda: self.server.scene.add_icosphere(
+                    "/local_scene/dock/target_sphere",
+                    radius=(sc.R_t + SAFETY) * k,
+                    color=(230, 80, 80),
+                    wireframe=True,
+                    opacity=0.25,
+                    position=tuple(ct),
+                ),
+            )
+            self._set(
+                "chaser_sphere",
+                lambda: self.server.scene.add_icosphere(
+                    "/local_scene/dock/chaser_sphere",
+                    radius=sc.R_c * k,
+                    color=(80, 140, 230),
+                    wireframe=True,
+                    opacity=0.25,
+                    position=tuple(cc),
+                ),
+            )
         if not self.guides:
             return self._readout(dv, dv_l2, L)
         meet = self._render(world(ms.meet_F[None]))[0]
@@ -313,9 +316,10 @@ class Overlay:
         )
 
 
-def view(ms, speed=25.0, port=8080, spindown=False, guides=False):
-    """Live 3D view in the browser (mjorbit viewer): keep-out spheres and the readout;
-    guides=True also draws the plan, FMT* path, meet point and tube."""
+def view(ms, speed=25.0, port=8080, spindown=False, guides=False, keepout=True):
+    """Live 3D view in the browser (mjorbit viewer): the spacecraft and the readout;
+    keepout=True adds the keep-out spheres, guides=True the plan, FMT* path, meet
+    point and tube."""
     from viewer import MjOrbitViewer
     from viewer.viewer import _SPEED_OPTIONS
 
@@ -336,7 +340,7 @@ def view(ms, speed=25.0, port=8080, spindown=False, guides=False):
     v._speed_index = min(range(len(_SPEED_OPTIONS)), key=lambda i: abs(_SPEED_OPTIONS[i] - speed))
     v._speed = _SPEED_OPTIONS[v._speed_index]
     v._speed_md.content = v._speed_markdown()
-    overlay = Overlay(v, ms, guides=guides)
+    overlay = Overlay(v, ms, guides=guides, keepout=keepout)
     sd = overlay.spindown = SpinDown(ms) if spindown else None
     print(f"Open http://localhost:{port} in your browser (Ctrl+C here to stop). Don't press Reset.")
     said = set()

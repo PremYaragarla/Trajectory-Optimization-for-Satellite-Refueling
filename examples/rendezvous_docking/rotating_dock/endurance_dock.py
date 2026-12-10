@@ -51,4 +51,4 @@ dock.SPIN = 30.0  # deg/s default roll, was 1 (more dramatic); --spin still over
 MEET = 30.0  # m, as final_endurance
 
 if __name__ == "__main__":
-    dock.main(endurance_scene.make, MEET, "Endurance", spindown=True)
+    dock.main(endurance_scene.make, MEET, "Endurance", spindown=True, keepout=True)

@@ -32,8 +32,9 @@ summary prints it against the thrust authority.
     pixi run python examples/rendezvous_docking/rotating_dock/dock.py --viewer
     pixi run python examples/rendezvous_docking/rotating_dock/dock.py --viewer --tumble 1 0.5 0.5
 
-The viewer draws only the keep-out spheres and the sidebar readout; add --guides
-for the plan, FMT* path, meet point and final-approach tube.
+The viewer draws only the two spacecraft and the sidebar readout; add --keepout
+for the keep-out spheres and --guides for the plan, FMT* path, meet point and
+final-approach tube.
 """
 
 from __future__ import annotations
@@ -399,7 +400,9 @@ def summary(ms, dv, dv_l2, wall):
     print("=" * 76)
 
 
-def main(make_scene=soyuz_scene.make, meet=MEET, target="Soyuz", spindown=False):
+def main(make_scene=soyuz_scene.make, meet=MEET, target="Soyuz", spindown=False, keepout=False):
+    """keepout: whether the viewer draws the keep-out spheres by default (--keepout /
+    --no-keepout override it). Off for the Soyuz demo, on for the Endurance demo."""
     ap = argparse.ArgumentParser()
     ap.add_argument(
         "--start",
@@ -422,8 +425,13 @@ def main(make_scene=soyuz_scene.make, meet=MEET, target="Soyuz", spindown=False)
     ap.add_argument(
         "--guides",
         action="store_true",
-        help="viewer: also draw the plan, FMT* path, meet point and tube "
-        "(default: keep-out spheres only)",
+        help="viewer: also draw the plan, FMT* path, meet point and tube",
+    )
+    ap.add_argument(
+        "--keepout",
+        action=argparse.BooleanOptionalAction,
+        default=keepout,
+        help="viewer: draw the keep-out spheres",
     )
     ap.add_argument("--plot", metavar="PNG", help="save a report figure here (headless run)")
     args = ap.parse_args()
@@ -432,7 +440,7 @@ def main(make_scene=soyuz_scene.make, meet=MEET, target="Soyuz", spindown=False)
     if args.viewer:
         from dock_viewer import view
 
-        view(ms, args.speed, args.port, spindown, args.guides)
+        view(ms, args.speed, args.port, spindown, args.guides, args.keepout)
         return
     tic = time.perf_counter()
     log = {} if args.plot else None
