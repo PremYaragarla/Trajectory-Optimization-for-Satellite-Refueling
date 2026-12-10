@@ -30,6 +30,10 @@ summary prints it against the thrust authority.
     pixi run python examples/rendezvous_docking/rotating_dock/dock.py --spin 10
     pixi run python examples/rendezvous_docking/rotating_dock/dock.py --tumble 1 0.5 0.5
     pixi run python examples/rendezvous_docking/rotating_dock/dock.py --viewer
+    pixi run python examples/rendezvous_docking/rotating_dock/dock.py --viewer --tumble 1 0.5 0.5
+
+The viewer draws only the keep-out spheres and the sidebar readout; add --guides
+for the plan, FMT* path, meet point and final-approach tube.
 """
 
 from __future__ import annotations
@@ -415,6 +419,12 @@ def main(make_scene=soyuz_scene.make, meet=MEET, target="Soyuz", spindown=False)
     ap.add_argument("--viewer", action="store_true", help="live 3D view at http://localhost:PORT")
     ap.add_argument("--speed", type=float, default=25.0, help="viewer start speed (x real time)")
     ap.add_argument("--port", type=int, default=8080, help="viewer port")
+    ap.add_argument(
+        "--guides",
+        action="store_true",
+        help="viewer: also draw the plan, FMT* path, meet point and tube "
+        "(default: keep-out spheres only)",
+    )
     ap.add_argument("--plot", metavar="PNG", help="save a report figure here (headless run)")
     args = ap.parse_args()
 
@@ -422,7 +432,7 @@ def main(make_scene=soyuz_scene.make, meet=MEET, target="Soyuz", spindown=False)
     if args.viewer:
         from dock_viewer import view
 
-        view(ms, args.speed, args.port, spindown)
+        view(ms, args.speed, args.port, spindown, args.guides)
         return
     tic = time.perf_counter()
     log = {} if args.plot else None

@@ -106,8 +106,9 @@ class Overlay:
     * meet point (green), docking axis and the 1 m final-approach tube (green)
     * sidebar readout: phase, delta-v, separation, attitude, solves, hold load
 
-    With guides=False (the Endurance demo) only the keep-out spheres and the
-    readout are drawn: no plan, FMT*, meet point, tube or spin-down thruster plume.
+    With guides=False (the demo default, Soyuz and Endurance; dock.py --guides
+    turns them back on) only the keep-out spheres and the readout are drawn: no
+    plan, FMT*, meet point, tube or spin-down thruster plume.
     """
 
     def __init__(self, viewer, ms, guides=True):
@@ -312,8 +313,9 @@ class Overlay:
         )
 
 
-def view(ms, speed=25.0, port=8080, spindown=False):
-    """Live 3D view in the browser (mjorbit viewer) with the plan overlays."""
+def view(ms, speed=25.0, port=8080, spindown=False, guides=False):
+    """Live 3D view in the browser (mjorbit viewer): keep-out spheres and the readout;
+    guides=True also draws the plan, FMT* path, meet point and tube."""
     from viewer import MjOrbitViewer
     from viewer.viewer import _SPEED_OPTIONS
 
@@ -334,7 +336,7 @@ def view(ms, speed=25.0, port=8080, spindown=False):
     v._speed_index = min(range(len(_SPEED_OPTIONS)), key=lambda i: abs(_SPEED_OPTIONS[i] - speed))
     v._speed = _SPEED_OPTIONS[v._speed_index]
     v._speed_md.content = v._speed_markdown()
-    overlay = Overlay(v, ms, guides=not spindown)
+    overlay = Overlay(v, ms, guides=guides)
     sd = overlay.spindown = SpinDown(ms) if spindown else None
     print(f"Open http://localhost:{port} in your browser (Ctrl+C here to stop). Don't press Reset.")
     said = set()
