@@ -262,10 +262,39 @@ def view(ms, speed=25.0):
     v._speed = _SPEED_OPTIONS[v._speed_index]
     v._speed_md.content = v._speed_markdown()
     print("Open http://localhost:8080 in your browser (Ctrl+C here to stop). Don't press Reset.")
+    print("Red sphere: target keep-out. Blue sphere: chaser keep-out (approach only). "
+          "Orange: FMT* path. Yellow: meet point. Green: path flown.")
     said = set()
+
+    # Overlays, in the viewer's scaled scene (render position = scale * world position).
+    sc, s, scene = ms.sc, v._local_scene_scale, v.server.scene
+    ball = dict(subdivisions=4, cast_shadow=False, receive_shadow=False)
+    scene.add_icosphere("/overlay/keepout_target", radius=s * sc.R_t, position=s * sc.c_t,
+                        color=(230, 60, 60), opacity=0.35, **ball)
+    chaser_ball = scene.add_icosphere("/overlay/keepout_chaser", radius=s * sc.R_c,
+                                      color=(60, 140, 230), opacity=0.35, **ball)
+    scene.add_spline_catmull_rom("/overlay/fmt_path", points=s * ms.fmt["x"][:, :3],
+                                 color=(255, 150, 0), line_width=4.0)
+    scene.add_icosphere("/overlay/meet_point", radius=s * 0.8, position=s * ms.meet,
+                        color=(255, 220, 0), **ball)
+    flown = []
+
+    def draw_overlays():
+        (p, _, Rc, _), _ = sc.ports(ms.data.qpos, ms.data.qvel)
+        chaser_ball.position = s * (p + Rc @ sc.c_body)  # sphere centre = port + body offset
+        chaser_ball.visible = ms.phase == "approach"     # keep-out is only enforced on the approach
+        flown.append(s * p)
+        if len(flown) > 1:
+            pts = np.asarray(flown)
+            scene.add_line_segments("/overlay/flown_path", np.stack([pts[:-1], pts[1:]], 1),
+                                    colors=(40, 220, 90), line_width=4.0)
+
+    draw_overlays()
 
     def step(data, t):
         ctrl = ms(data.time)
+        if round(data.time / SIM_DT) % 100 == 0:  # every simulated second
+            draw_overlays()
         for name, when in (("meet point reached, rolling with the target", ms.t_meet), ("DOCKED", ms.t_docked)):
             if when is not None and name not in said:
                 said.add(name)
