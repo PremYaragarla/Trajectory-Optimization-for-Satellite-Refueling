@@ -53,5 +53,3 @@ examples/ppo/logs/
 *:Zone.Identifier
 *Zone.Identifier
 
-# Temporary XML written by docking scripts' compile_model() if a run is killed
-examples/docking/tmp*.xml

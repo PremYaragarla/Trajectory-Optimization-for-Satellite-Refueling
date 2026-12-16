@@ -14,7 +14,7 @@ cxx-compiler = "*"
 [pypi-dependencies]
 mjorbit = { path = ".", editable = true }
 nanobind = ">=2.5"
-casadi = ">=3.6"  # examples/docking/straight_dock_solver.py (IPOPT)
+casadi = ">=3.6"  # examples/docking/soyuz_roll_ipopt.py (IPOPT)
 
 [feature.dev.dependencies]
 pytest = ">=8.0"
